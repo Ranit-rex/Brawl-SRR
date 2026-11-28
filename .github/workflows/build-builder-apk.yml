@@ -1,6 +1,10 @@
 name: Build Brawl SSR Builder APK
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'app/**'
   workflow_dispatch:
 
 permissions:
