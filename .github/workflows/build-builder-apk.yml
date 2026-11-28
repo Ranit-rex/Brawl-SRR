@@ -1,13 +1,6 @@
 name: Build Brawl SSR Builder APK
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'app/**'
-      - '*.gradle.kts'
-      - 'gradle.properties'
-      - '.github/workflows/build-builder-apk.yml'
   workflow_dispatch:
 
 permissions:
