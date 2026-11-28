@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.os.PowerManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -64,6 +65,9 @@ class BuildClient(private val context: Context) {
     suspend fun start(uri: Uri, filename: String, number: Int, onLog: (String) -> Unit): BuildRun =
         withContext(Dispatchers.IO) {
             val id = UUID.randomUUID().toString()
+            val wakeLock = (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BrawlSSR:LocalBuild")
+            wakeLock.acquire(30 * 60 * 1000L)
             val now = timestamp()
             val logFile = File(logs, "$id.log")
             fun log(line: String) {
@@ -149,6 +153,7 @@ class BuildClient(private val context: Context) {
                 log(e.stackTraceToString())
                 conclusion = "failure"
             }
+            wakeLock.release()
             BuildRun(id, number, filename, finalStatus, conclusion, now, timestamp(), "Local project ZIP", "device")
         }
 
@@ -325,7 +330,16 @@ class ToolchainManager(context: Context) {
                     try { Files.createLink(target.toPath(), File(destination, entry.linkName).toPath()) } catch (_: Exception) { }
                 } else {
                     target.parentFile?.mkdirs()
-                    FileOutputStream(target).use { out -> tar.copyTo(out) }
+                    FileOutputStream(target).use { out ->
+                        var remaining = entry.size
+                        val buffer = ByteArray(64 * 1024)
+                        while (remaining > 0) {
+                            val read = tar.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                            if (read < 0) error("Unexpected end of toolchain archive.")
+                            out.write(buffer, 0, read)
+                            remaining -= read
+                        }
+                    }
                     target.setExecutable((entry.mode and 0b001001001) != 0, false)
                     target.setReadable(true, false)
                 }
