@@ -198,6 +198,22 @@ class BuildClient(private val context: Context) {
                     .filter { it.isDirectory && (it.name == "lib" || it.name == "server" || it.name == "aarch64") }
                     .map { it.absolutePath }.toList() + jliLibrary.parentFile.absolutePath).distinct()
                 val wrapperJar = File(gradleRoot, "gradle/wrapper/gradle-wrapper.jar")
+                // Gradle normally adds default daemon JVM args (-Xmx, metaspace, etc.).
+                // On Android these force a child java process, which cannot be exec'd
+                // from app-private storage. Clear the defaults in the user-level
+                // Gradle properties so --no-daemon can reuse this already-running JVM.
+                val gradleUserHome = File(root, "gradle-cache")
+                gradleUserHome.mkdirs()
+                val userGradleProperties = File(gradleUserHome, "gradle.properties")
+                val existingGradleProperties = userGradleProperties.takeIf { it.isFile }?.readLines().orEmpty()
+                val retainedGradleProperties = existingGradleProperties.filterNot {
+                    it.trimStart().startsWith("org.gradle.jvmargs=") ||
+                    it.trimStart().startsWith("org.gradle.daemon=")
+                }
+                userGradleProperties.writeText(
+                    (retainedGradleProperties + listOf("org.gradle.jvmargs=", "org.gradle.daemon=false"))
+                        .joinToString("\\n", postfix = "\\n")
+                )
                 val gradleArgs = listOf(
                     "--no-daemon",
                     "--stacktrace",
@@ -233,7 +249,7 @@ class BuildClient(private val context: Context) {
                         environment()["JAVA_HOME"] = jdk.absolutePath
                         environment()["ANDROID_HOME"] = sdk.absolutePath
                         environment()["ANDROID_SDK_ROOT"] = sdk.absolutePath
-                        environment()["GRADLE_USER_HOME"] = File(root, "gradle-cache").absolutePath
+                        environment()["GRADLE_USER_HOME"] = gradleUserHome.absolutePath
                         environment()["HOME"] = context.filesDir.absolutePath
                         environment()["PATH"] = envPath
                                 // This Android ARM64 JDK build omits libextnet.so while retaining the
