@@ -1,7 +1,11 @@
 package com.brawlssr.builder
 
 import android.content.Context
+import android.content.ContentValues
+import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -9,7 +13,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.io.File
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 
@@ -25,6 +28,8 @@ data class BuildRun(
     val sourceRepo: String,
     val sourceRef: String
 )
+
+data class DownloadedApk(val uri: Uri, val displayName: String)
 
 class BuildClient(private val token: String) {
     private val http = OkHttpClient.Builder()
@@ -116,7 +121,7 @@ class BuildClient(private val token: String) {
         }
     }
 
-    suspend fun downloadApk(context: Context, runId: Long): File = withContext(Dispatchers.IO) {
+    suspend fun downloadApk(context: Context, runId: Long): DownloadedApk = withContext(Dispatchers.IO) {
         val artifactsReq = request("$base/actions/runs/$runId/artifacts")
         val artifactId = http.newCall(artifactsReq).execute().use { response ->
             if (!response.isSuccessful) error("Could not find APK artifact: HTTP ${response.code}")
@@ -129,16 +134,41 @@ class BuildClient(private val token: String) {
         val zipReq = request("$base/actions/artifacts/$artifactId/zip")
         http.newCall(zipReq).execute().use { response ->
             if (!response.isSuccessful) error("APK download failed: HTTP ${response.code}")
-            val folder = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
-            folder.mkdirs()
             ZipInputStream(response.body!!.byteStream()).use { zip ->
                 while (true) {
                     val entry = zip.nextEntry ?: break
                     if (!entry.isDirectory && entry.name.endsWith(".apk", ignoreCase = true)) {
-                        val safeName = entry.name.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_")
-                        val target = File(folder, "Build-$runId-$safeName")
-                        target.outputStream().use { output -> zip.copyTo(output) }
-                        return@withContext target
+                        val safeName = "Build-$runId-" + entry.name.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_")
+                        val resolver = context.contentResolver
+                        val values = ContentValues().apply {
+                            put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                            put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive")
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Brawl SSR")
+                                put(MediaStore.Downloads.IS_PENDING, 1)
+                            }
+                        }
+                        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                            MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                        else MediaStore.Files.getContentUri("external")
+                        val apkUri = resolver.insert(collection, values) ?: error("Could not create APK in Downloads/Brawl SSR.")
+                        try {
+                            resolver.openOutputStream(apkUri, "w")?.use { output -> zip.copyTo(output) }
+                                ?: error("Could not write APK to phone storage.")
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                val ready = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                                resolver.update(apkUri, ready, null, null)
+                            }
+                        } catch (e: Exception) {
+                            resolver.delete(apkUri, null, null)
+                            throw e
+                        }
+                        // Remove temporary GitHub artifact only after the phone copy is safely saved.
+                        try {
+                            val delete = request("$base/actions/artifacts/$artifactId").newBuilder().delete().build()
+                            http.newCall(delete).execute().close()
+                        } catch (_: Exception) { }
+                        return@withContext DownloadedApk(apkUri, safeName)
                     }
                 }
             }
