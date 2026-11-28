@@ -219,15 +219,29 @@ class BuildClient(private val context: Context) {
                     it.trimStart().startsWith("org.gradle.jvmargs=") ||
                     it.trimStart().startsWith("org.gradle.daemon=")
                 }
-                userGradleProperties.writeText(
-                    (retainedGradleProperties + listOf("org.gradle.jvmargs=$gradleJvmArgs", "org.gradle.daemon=false"))
-                        .joinToString("\n", postfix = "\n")
-                )
-                val writtenGradleProperties = userGradleProperties.readLines()
-                check(writtenGradleProperties.any { it.startsWith("org.gradle.jvmargs=") } &&
-                    writtenGradleProperties.any { it.trim() == "org.gradle.daemon=false" }) {
-                    "Gradle JVM settings were not written as separate properties."
+                fun enforceInProcessGradleSettings(propertiesFile: File) {
+                    val existing = propertiesFile.takeIf { it.isFile }?.readLines().orEmpty()
+                    val retained = existing.filterNot {
+                        val key = it.substringBefore("=").trim()
+                        key == "org.gradle.jvmargs" || key == "org.gradle.daemon"
+                    }
+                    propertiesFile.parentFile?.mkdirs()
+                    propertiesFile.writeText(
+                        (retained + listOf("org.gradle.jvmargs=$gradleJvmArgs", "org.gradle.daemon=false"))
+                            .joinToString("\n", postfix = "\n")
+                    )
+                    val verified = propertiesFile.readLines()
+                    check(verified.any { it.trim() == "org.gradle.jvmargs=$gradleJvmArgs" } &&
+                        verified.any { it.trim() == "org.gradle.daemon=false" }) {
+                        "Could not enforce no-daemon JVM settings in \${propertiesFile.absolutePath}"
+                    }
                 }
+                // Project-level gradle.properties overrides GRADLE_USER_HOME properties.
+                // Many Android projects set a larger heap here, forcing Gradle to fork
+                // a single-use daemon. That daemon cannot exec app-private bin/java on Android.
+                enforceInProcessGradleSettings(userGradleProperties)
+                val projectGradleProperties = File(gradleRoot, "gradle.properties")
+                enforceInProcessGradleSettings(projectGradleProperties)
                 val gradleArgs = listOf(
                     "--no-daemon",
                     "--stacktrace",
