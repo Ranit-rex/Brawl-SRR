@@ -204,7 +204,7 @@ class BuildClient(private val context: Context) {
                 )
                 val command = if (wrapper.isFile && wrapperJar.isFile) {
                     log("Using project Gradle Wrapper.")
-                    listOf("/system/bin/linker64", java.absolutePath, "-cp", wrapperJar.absolutePath,
+                    listOf(java.absolutePath, "-cp", wrapperJar.absolutePath,
                         "org.gradle.wrapper.GradleWrapperMain") + gradleArgs
                 } else {
                     log("Gradle Wrapper not included. Preparing a compatible Gradle distribution on this phone…")
@@ -212,7 +212,7 @@ class BuildClient(private val context: Context) {
                     val classpath = File(gradleHome, "lib/*").absolutePath +
                         File.pathSeparator + File(gradleHome, "lib/plugins/*").absolutePath
                     log("Using local Gradle distribution: ${gradleHome.name}")
-                    listOf("/system/bin/linker64", java.absolutePath, "-cp", classpath,
+                    listOf(java.absolutePath, "-cp", classpath,
                         "org.gradle.launcher.GradleMain") + gradleArgs
                 }
                 val process = ProcessBuilder(command)
