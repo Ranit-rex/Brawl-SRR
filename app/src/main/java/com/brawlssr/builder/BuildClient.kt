@@ -230,7 +230,19 @@ class BuildClient(private val context: Context) {
                         environment()["GRADLE_USER_HOME"] = File(root, "gradle-cache").absolutePath
                         environment()["HOME"] = context.filesDir.absolutePath
                         environment()["PATH"] = envPath
-                                environment()["JAVA_TOOL_OPTIONS"] = "-Djava.library.path=${jdkLibraryPaths.joinToString(File.pathSeparator)} -XX:-UseCompressedOops -Xint"
+                                // This Android ARM64 JDK build omits libextnet.so while retaining the
+                        // jdk.net module. Exclude that optional module so Java networking
+                        // does not initialize LinuxSocketOptions and fail before Gradle downloads.
+                        val javaModules = listOf(
+                            "java.base", "java.compiler", "java.datatransfer", "java.desktop",
+                            "java.instrument", "java.logging", "java.management", "java.management.rmi",
+                            "java.naming", "java.net.http", "java.prefs", "java.rmi", "java.scripting",
+                            "java.security.jgss", "java.security.sasl", "java.sql", "java.transaction.xa",
+                            "java.xml", "jdk.compiler", "jdk.crypto.cryptoki", "jdk.crypto.ec",
+                            "jdk.unsupported", "jdk.zipfs"
+                        ).joinToString(",")
+                        environment()["JAVA_TOOL_OPTIONS"] =
+                            "--limit-modules=$javaModules -Djava.library.path=${jdkLibraryPaths.joinToString(File.pathSeparator)} -XX:-UseCompressedOops -Xint"
                         environment()["LD_LIBRARY_PATH"] = (jdkLibraryPaths +
                             System.getenv("LD_LIBRARY_PATH").orEmpty().split(File.pathSeparator))
                             .filter { it.isNotBlank() }.distinct().joinToString(File.pathSeparator)
