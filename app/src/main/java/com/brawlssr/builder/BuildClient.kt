@@ -8,14 +8,21 @@ import android.os.Environment
 import android.provider.MediaStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody
-import okio.BufferedSink
-import okio.source
-import org.json.JSONObject
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
+import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.Paths
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 data class BuildRun(
@@ -32,113 +39,304 @@ data class BuildRun(
 
 data class DownloadedApk(val uri: Uri, val displayName: String)
 
-class BuildClient(
-    private val context: Context,
-    private val apiKey: String,
-    private val baseUrl: String = ENGINE_URL
-) {
+class BuildClient(private val context: Context) {
+    private val root = File(context.filesDir, "local-builder")
+    private val projects = File(root, "projects")
+    private val outputs = File(root, "outputs")
+    private val logs = File(root, "logs")
     private val http = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.MINUTES)
-        .writeTimeout(5, TimeUnit.MINUTES)
-        .callTimeout(6, TimeUnit.MINUTES)
+        .connectTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.MINUTES)
+        .writeTimeout(10, TimeUnit.MINUTES)
+        .callTimeout(15, TimeUnit.MINUTES)
         .build()
 
-    private fun request(path: String): Request = Request.Builder()
-        .url(baseUrl.trimEnd('/') + path)
-        .header("x-builder-key", apiKey.trim())
-        .build()
-
-    suspend fun start(uri: Uri, filename: String): BuildRun = withContext(Dispatchers.IO) {
-        require(apiKey.isNotBlank()) { "Enter your Build Engine key." }
-        val body = object : RequestBody() {
-            override fun contentType() = "application/zip".toMediaType()
-            override fun contentLength(): Long = try {
-                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
-            } catch (_: Exception) { -1L }
-            override fun writeTo(sink: BufferedSink) {
-                val input = context.contentResolver.openInputStream(uri)
-                    ?: error("Cannot read the selected ZIP file.")
-                input.source().use { source -> sink.writeAll(source) }
-            }
-        }
-        val multipart = MultipartBody.Builder().setType(MultipartBody.FORM)
-            .addFormDataPart("source", filename, body).build()
-        val req = request("/api/builds").newBuilder().post(multipart).build()
-        http.newCall(req).execute().use { response ->
-            val raw = response.body?.string().orEmpty()
-            if (!response.isSuccessful) error(JSONObject(raw).optString("error", "Build request failed: HTTP ${response.code}"))
-            parseRun(JSONObject(raw))
-        }
+    init {
+        listOf(root, projects, outputs, logs).forEach { it.mkdirs() }
     }
 
-    suspend fun listRuns(): List<BuildRun> = withContext(Dispatchers.IO) {
-        http.newCall(request("/api/builds")).execute().use { response ->
-            val raw = response.body?.string().orEmpty()
-            if (!response.isSuccessful) error("Build engine history failed: HTTP ${response.code}")
-            val array = JSONObject(raw).optJSONArray("builds")
-            buildList {
-                if (array != null) for (i in 0 until array.length()) add(parseRun(array.getJSONObject(i)))
+    fun toolchainReady(): Boolean = ToolchainManager(context).isInstalled()
+
+    suspend fun installToolchain(progress: (String) -> Unit) =
+        ToolchainManager(context).install(progress)
+
+    suspend fun start(uri: Uri, filename: String, number: Int, onLog: (String) -> Unit): BuildRun =
+        withContext(Dispatchers.IO) {
+            val id = UUID.randomUUID().toString()
+            val now = timestamp()
+            val logFile = File(logs, "$id.log")
+            fun log(line: String) {
+                logFile.appendText(line + "\n")
+                onLog(line)
             }
+            val run = BuildRun(id, number, filename, "in_progress", null, now, now, "Local project ZIP", "device")
+            var conclusion = "failure"
+            var finalStatus = "completed"
+            try {
+                val toolchain = ToolchainManager(context)
+                if (!toolchain.isInstalled()) error("Local build tools are not installed. Tap Install Build Tools first.")
+                val projectDir = File(projects, id)
+                projectDir.mkdirs()
+                log("BRAWL SSR — ON-DEVICE BUILD")
+                log("Extracting project ZIP on this phone…")
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    java.util.zip.ZipInputStream(BufferedInputStream(input)).use { zip ->
+                        while (true) {
+                            val entry = zip.nextEntry ?: break
+                            val out = File(projectDir, entry.name)
+                            val base = projectDir.canonicalPath + File.separator
+                            if (!out.canonicalPath.startsWith(base)) error("Unsafe ZIP path rejected.")
+                            if (entry.isDirectory) out.mkdirs() else {
+                                out.parentFile?.mkdirs()
+                                FileOutputStream(out).use { zip.copyTo(it) }
+                                if (entry.name.endsWith("gradlew")) out.setExecutable(true, false)
+                            }
+                            zip.closeEntry()
+                        }
+                    }
+                } ?: error("Could not read selected ZIP file.")
+                var gradleRoot = projectDir
+                if (!File(gradleRoot, "settings.gradle").exists() && !File(gradleRoot, "settings.gradle.kts").exists()) {
+                    gradleRoot = projectDir.listFiles()?.firstOrNull { it.isDirectory &&
+                        (File(it, "settings.gradle").exists() || File(it, "settings.gradle.kts").exists()) }
+                        ?: error("No Gradle project found. ZIP must contain settings.gradle(.kts) and gradlew.")
+                }
+                val wrapper = File(gradleRoot, "gradlew")
+                if (!wrapper.exists()) error("gradlew is missing. Include Gradle Wrapper files in the ZIP.")
+                wrapper.setExecutable(true, false)
+                val sdk = toolchain.sdkDir()
+                val jdk = toolchain.javaHome()
+                val aapt2 = File(sdk, "build-tools/34.0.4/aapt2")
+                if (!aapt2.exists()) error("Android ARM64 aapt2 tool is missing. Reinstall Build Tools.")
+                log("Project ready. Starting Gradle on this Android device…")
+                log("Java: ${jdk.absolutePath}")
+                log("Android SDK: ${sdk.absolutePath}")
+                val envPath = listOf(
+                    File(jdk, "bin").absolutePath,
+                    File(sdk, "platform-tools").absolutePath,
+                    File(sdk, "build-tools/34.0.4").absolutePath,
+                    System.getenv("PATH").orEmpty()
+                ).joinToString(File.pathSeparator)
+                val command = listOf(
+                    "/system/bin/sh", wrapper.absolutePath,
+                    "--no-daemon", "--stacktrace", "assembleDebug",
+                    "-Pandroid.aapt2FromMavenOverride=${aapt2.absolutePath}"
+                )
+                val process = ProcessBuilder(command)
+                    .directory(gradleRoot)
+                    .redirectErrorStream(true)
+                    .apply {
+                        environment()["JAVA_HOME"] = jdk.absolutePath
+                        environment()["ANDROID_HOME"] = sdk.absolutePath
+                        environment()["ANDROID_SDK_ROOT"] = sdk.absolutePath
+                        environment()["GRADLE_USER_HOME"] = File(root, "gradle-cache").absolutePath
+                        environment()["HOME"] = context.filesDir.absolutePath
+                        environment()["PATH"] = envPath
+                        environment()["JAVA_TOOL_OPTIONS"] = "-XX:-UseCompressedOops"
+                    }
+                    .start()
+                process.inputStream.bufferedReader().useLines { lines -> lines.forEach { line -> log(line) } }
+                val exit = process.waitFor()
+                if (exit != 0) error("Gradle exited with code $exit. See full build logs.")
+                val apk = findApk(gradleRoot) ?: error("Gradle completed but no APK was found in build/outputs/apk.")
+                val saved = File(outputs, "$id-${apk.name}")
+                apk.copyTo(saved, overwrite = true)
+                log("BUILD SUCCESS — APK saved in Brawl SSR local storage.")
+                conclusion = "success"
+            } catch (e: Exception) {
+                log("BUILD FAILED: ${e.message ?: e.javaClass.simpleName}")
+                log(e.stackTraceToString())
+                conclusion = "failure"
+            }
+            BuildRun(id, number, filename, finalStatus, conclusion, now, timestamp(), "Local project ZIP", "device")
         }
-    }
 
     suspend fun logs(id: String): String = withContext(Dispatchers.IO) {
-        http.newCall(request("/api/builds/$id/logs")).execute().use { response ->
-            val raw = response.body?.string().orEmpty()
-            if (!response.isSuccessful) error("Could not load logs: HTTP ${response.code}")
-            raw
-        }
+        File(logs, "$id.log").takeIf { it.exists() }?.readText() ?: "No build log found."
     }
 
     suspend fun downloadApk(id: String): DownloadedApk = withContext(Dispatchers.IO) {
-        http.newCall(request("/api/builds/$id/apk")).execute().use { response ->
-            if (!response.isSuccessful) error("APK is not ready yet (HTTP ${response.code}).")
-            val name = response.header("Content-Disposition")
-                ?.substringAfter("filename=", "Brawl-SSR-$id.apk")
-                ?.trim('"')?.replace(Regex("[^A-Za-z0-9._-]"), "_")
-                ?: "Brawl-SSR-$id.apk"
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, name)
-                put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive")
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Brawl SSR")
-                    put(MediaStore.Downloads.IS_PENDING, 1)
+        val apk = outputs.listFiles()?.firstOrNull { it.name.startsWith("$id-") && it.extension.equals("apk", true) }
+            ?: error("No APK was generated for this build.")
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, apk.name)
+            put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Brawl SSR")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+        }
+        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI else MediaStore.Files.getContentUri("external")
+        val uri = context.contentResolver.insert(collection, values) ?: error("Could not create APK in Downloads.")
+        try {
+            context.contentResolver.openOutputStream(uri, "w")?.use { out -> apk.inputStream().use { it.copyTo(out) } }
+                ?: error("Could not save APK to Downloads.")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+            }
+        } catch (e: Exception) {
+            context.contentResolver.delete(uri, null, null)
+            throw e
+        }
+        DownloadedApk(uri, apk.name)
+    }
+
+    private fun findApk(root: File): File? {
+        root.walkTopDown().maxDepth(10).forEach { f ->
+            if (f.isFile && f.extension.equals("apk", true) && f.path.contains("/build/outputs/apk/")) return f
+        }
+        return null
+    }
+
+    private fun timestamp() = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date())
+}
+
+class ToolchainManager(context: Context) {
+    private val base = File(context.filesDir, "local-builder/toolchain")
+    private val sdk = File(base, "android-sdk")
+    private val jdk = File(base, "jdk")
+    private val client = OkHttpClient.Builder().connectTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.MINUTES).callTimeout(20, TimeUnit.MINUTES).build()
+
+    fun sdkDir() = sdk
+    fun javaHome(): File = findNamed(jdk, "java")?.parentFile?.parentFile
+        ?: error("Android JDK 17 is not installed.")
+    fun isInstalled(): Boolean =
+        File(sdk, "build-tools/34.0.4/aapt2").exists() &&
+        File(sdk, "platforms/android-35/android.jar").exists() &&
+        findNamed(jdk, "java")?.canExecute() == true
+
+    suspend fun install(progress: (String) -> Unit) = withContext(Dispatchers.IO) {
+        base.mkdirs()
+        val marker = File(base, ".ready")
+        if (isInstalled()) { marker.writeText("ready"); progress("Local toolchain already installed."); return@withContext }
+        progress("Preparing local Android build tools (about 300 MB download)…")
+        val jdkArchive = File(base, "jdk17.tar.gz")
+        download("https://github.com/MobileStudio-AndroidIDE/MobileStudio_AndroidIDE/releases/download/MobileStudio-JDK17-Android-ARM64/jdk17-android-arm64-complete.tar.gz",
+            jdkArchive, "OpenJDK 17 for Android ARM64", progress)
+        extract(jdkArchive, jdk, "gzip")
+        jdkArchive.delete()
+        if (findNamed(jdk, "java") == null) error("JDK archive did not contain bin/java.")
+
+        val sdkArchive = File(base, "android-sdk.tar.xz")
+        download("https://github.com/AndroidIDEOfficial/androidide-tools/releases/download/sdk/android-sdk.tar.xz",
+            sdkArchive, "Android SDK base", progress)
+        extract(sdkArchive, base, "xz")
+        sdkArchive.delete()
+        val nestedSdk = File(base, "android-sdk")
+        if (nestedSdk.exists() && nestedSdk != sdk) nestedSdk.copyRecursively(sdk, overwrite = true)
+
+        val toolsArchive = File(base, "cmdline-tools.tar.xz")
+        download("https://github.com/AndroidIDEOfficial/androidide-tools/releases/download/sdk/cmdline-tools.tar.xz",
+            toolsArchive, "Android SDK command-line tools", progress)
+        extract(toolsArchive, sdk, "xz")
+        toolsArchive.delete()
+
+        val buildToolsArchive = File(base, "build-tools-34.0.4-aarch64.tar.xz")
+        download("https://github.com/AndroidIDEOfficial/androidide-tools/releases/download/v34.0.4/build-tools-34.0.4-aarch64.tar.xz",
+            buildToolsArchive, "Android ARM64 build-tools", progress)
+        extract(buildToolsArchive, sdk, "xz")
+        buildToolsArchive.delete()
+
+        val platformToolsArchive = File(base, "platform-tools-34.0.4-aarch64.tar.xz")
+        download("https://github.com/AndroidIDEOfficial/androidide-tools/releases/download/v34.0.4/platform-tools-34.0.4-aarch64.tar.xz",
+            platformToolsArchive, "Android platform-tools", progress)
+        extract(platformToolsArchive, sdk, "xz")
+        platformToolsArchive.delete()
+
+        val sdkManager = findNamed(sdk, "sdkmanager")
+            ?: error("sdkmanager was not found in the Android command-line tools archive.")
+        val javaHome = javaHome()
+        progress("Installing Android API 35 platform locally…")
+        runTool(sdkManager, javaHome, listOf("--sdk_root=${sdk.absolutePath}", "--licenses"), progress, acceptLicenses = true)
+        runTool(sdkManager, javaHome, listOf("--sdk_root=${sdk.absolutePath}", "platforms;android-35", "platform-tools"), progress)
+        if (!isInstalled()) error("Toolchain setup finished, but Android API 35 or ARM64 build-tools are missing.")
+        marker.writeText("ready")
+        progress("LOCAL BUILD ENGINE READY — builds now compile on this phone.")
+    }
+
+    private fun download(url: String, file: File, label: String, progress: (String) -> Unit) {
+        if (file.exists() && file.length() > 1_000_000) return
+        progress("Downloading $label…")
+        val request = Request.Builder().url(url).build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) error("Download failed for $label: HTTP ${response.code}")
+            val body = response.body ?: error("Empty download for $label.")
+            val temp = File(file.parentFile, file.name + ".part")
+            body.byteStream().use { input ->
+                FileOutputStream(temp).use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        output.write(buffer, 0, n)
+                        total += n
+                    }
                 }
             }
-            val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
-                MediaStore.Downloads.EXTERNAL_CONTENT_URI else MediaStore.Files.getContentUri("external")
-            val uri = context.contentResolver.insert(collection, values) ?: error("Could not create APK in Downloads.")
-            try {
-                context.contentResolver.openOutputStream(uri, "w")?.use { output ->
-                    response.body!!.byteStream().use { it.copyTo(output) }
-                } ?: error("Could not save APK.")
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val ready = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
-                    context.contentResolver.update(uri, ready, null, null)
-                }
-            } catch (e: Exception) {
-                context.contentResolver.delete(uri, null, null)
-                throw e
-            }
-            DownloadedApk(uri, name)
+            if (file.exists()) file.delete()
+            if (!temp.renameTo(file)) error("Could not store $label.")
         }
     }
 
-    private fun parseRun(o: JSONObject) = BuildRun(
-        id = o.optString("id"),
-        number = o.optInt("number"),
-        title = o.optString("title"),
-        status = o.optString("status", "unknown"),
-        conclusion = o.optString("conclusion").takeIf { it != "null" && it.isNotBlank() },
-        createdAt = o.optString("createdAt"),
-        updatedAt = o.optString("updatedAt"),
-        sourceRepo = o.optString("sourceRepo"),
-        sourceRef = o.optString("sourceRef")
-    )
+    private fun extract(archive: File, destination: File, type: String) {
+        destination.mkdirs()
+        val raw = BufferedInputStream(FileInputStream(archive))
+        val compressed = when (type) {
+            "gzip" -> GzipCompressorInputStream(raw)
+            "xz" -> XZCompressorInputStream(raw)
+            else -> raw
+        }
+        TarArchiveInputStream(compressed).use { tar ->
+            while (true) {
+                val entry = tar.nextEntry ?: break
+                val target = File(destination, entry.name)
+                val basePath = destination.canonicalPath + File.separator
+                if (!target.canonicalPath.startsWith(basePath)) continue
+                if (entry.isDirectory) {
+                    target.mkdirs()
+                } else if (entry.isSymbolicLink) {
+                    target.parentFile?.mkdirs()
+                    try {
+                        Files.createSymbolicLink(target.toPath(), Paths.get(entry.linkName))
+                    } catch (_: Exception) { }
+                } else if (entry.isLink) {
+                    target.parentFile?.mkdirs()
+                    try { Files.createLink(target.toPath(), File(destination, entry.linkName).toPath()) } catch (_: Exception) { }
+                } else {
+                    target.parentFile?.mkdirs()
+                    FileOutputStream(target).use { out -> tar.copyTo(out) }
+                    target.setExecutable((entry.mode and 0b001001001) != 0, false)
+                    target.setReadable(true, false)
+                }
+            }
+        }
+    }
 
-    companion object {
-        // Set this to the deployed Brawl SSR Build Engine URL.
-        const val ENGINE_URL = "https://brawl-ssr-build-engine.onrender.com"
+    private fun findNamed(root: File, name: String): File? {
+        if (!root.exists()) return null
+        root.walkTopDown().maxDepth(8).firstOrNull { it.isFile && it.name == name }?.let { return it }
+        return null
+    }
+
+    private fun runTool(script: File, javaHome: File, args: List<String>, progress: (String) -> Unit, acceptLicenses: Boolean = false) {
+        val process = ProcessBuilder(listOf("/system/bin/sh", script.absolutePath) + args)
+            .directory(sdk)
+            .redirectErrorStream(true)
+            .apply {
+                environment()["JAVA_HOME"] = javaHome.absolutePath
+                environment()["ANDROID_HOME"] = sdk.absolutePath
+                environment()["ANDROID_SDK_ROOT"] = sdk.absolutePath
+                environment()["PATH"] = File(javaHome, "bin").absolutePath + File.pathSeparator + System.getenv("PATH").orEmpty()
+                environment()["JAVA_TOOL_OPTIONS"] = "-XX:-UseCompressedOops"
+            }.start()
+        if (acceptLicenses) {
+            process.outputStream.use { it.write(("y\n".repeat(100)).toByteArray()) }
+        }
+        process.inputStream.bufferedReader().useLines { lines -> lines.forEach { progress(it) } }
+        val code = process.waitFor()
+        if (code != 0) error("Android SDK manager failed (exit $code).")
     }
 }
