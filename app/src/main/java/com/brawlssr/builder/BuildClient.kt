@@ -198,12 +198,13 @@ class BuildClient(private val context: Context) {
                     .filter { it.isDirectory && (it.name == "lib" || it.name == "server" || it.name == "aarch64") }
                     .map { it.absolutePath }.toList() + jliLibrary.parentFile.absolutePath).distinct()
                 val wrapperJar = File(gradleRoot, "gradle/wrapper/gradle-wrapper.jar")
-                // Gradle normally adds default daemon JVM args (-Xmx, metaspace, etc.).
-                // On Android these force a child java process, which cannot be exec'd
-                // from app-private storage. Clear the defaults in the user-level
-                // Gradle properties so --no-daemon can reuse this already-running JVM.
+                // Gradle 8.x defaults to a single-use daemon with these JVM args.
+                // Android blocks exec() of app-private jdk/bin/java, so start the
+                // launcher JVM with the exact same defaults. Gradle can then reuse
+                // this process when --no-daemon is set instead of spawning a child.
                 val gradleUserHome = File(root, "gradle-cache")
                 gradleUserHome.mkdirs()
+                val gradleJvmArgs = "-Xmx512m -XX:MaxMetaspaceSize=384m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8"
                 val userGradleProperties = File(gradleUserHome, "gradle.properties")
                 val existingGradleProperties = userGradleProperties.takeIf { it.isFile }?.readLines().orEmpty()
                 val retainedGradleProperties = existingGradleProperties.filterNot {
@@ -211,7 +212,7 @@ class BuildClient(private val context: Context) {
                     it.trimStart().startsWith("org.gradle.daemon=")
                 }
                 userGradleProperties.writeText(
-                    (retainedGradleProperties + listOf("org.gradle.jvmargs=", "org.gradle.daemon=false"))
+                    (retainedGradleProperties + listOf("org.gradle.jvmargs=$gradleJvmArgs", "org.gradle.daemon=false"))
                         .joinToString("\\n", postfix = "\\n")
                 )
                 val gradleArgs = listOf(
@@ -219,8 +220,6 @@ class BuildClient(private val context: Context) {
                     "--stacktrace",
                     "--init-script", initScript.absolutePath,
                     "-Dorg.gradle.daemon=false",
-                    // Match the launcher JVM so --no-daemon does not fork a single-use daemon.
-                    "-Dorg.gradle.jvmargs=",
                     "assembleDebug",
                     "-Pandroid.aapt2FromMavenOverride=${aapt2.absolutePath}"
                 )
@@ -264,7 +263,7 @@ class BuildClient(private val context: Context) {
                             "jdk.unsupported", "jdk.zipfs"
                         ).joinToString(",")
                         environment()["JAVA_TOOL_OPTIONS"] =
-                            "--limit-modules=$javaModules -Djava.library.path=${jdkLibraryPaths.joinToString(File.pathSeparator)} -Djdk.lang.Process.launchMechanism=FORK -XX:-UseCompressedOops -Xint"
+                            "--limit-modules=$javaModules -Djava.library.path=${jdkLibraryPaths.joinToString(File.pathSeparator)} -Djdk.lang.Process.launchMechanism=FORK -XX:-UseCompressedOops -Xint $gradleJvmArgs"
                         environment()["LD_LIBRARY_PATH"] = (jdkLibraryPaths +
                             System.getenv("LD_LIBRARY_PATH").orEmpty().split(File.pathSeparator))
                             .filter { it.isNotBlank() }.distinct().joinToString(File.pathSeparator)
