@@ -329,27 +329,45 @@ class ToolchainManager(private val context: Context) {
     }
 
     private fun download(url: String, file: File, label: String, progress: (String) -> Unit, expectedSha256: String? = null) {
-        if (file.exists() && file.length() > 1_000_000) return
-        progress("Downloading $label…")
+        if (file.exists() && file.length() > 1_000_000) {
+            progress("Already downloaded: ${file.name} (${file.length() / (1024 * 1024)} MB)")
+            return
+        }
+        progress("Preparing download: ${file.name} — $label")
         val request = Request.Builder().url(url).build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) error("Download failed for $label: HTTP ${response.code}")
             val body = response.body ?: error("Empty download for $label.")
+            val expectedBytes = body.contentLength()
             val temp = File(file.parentFile, file.name + ".part")
             body.byteStream().use { input ->
                 FileOutputStream(temp).use { output ->
                     val buffer = ByteArray(64 * 1024)
                     var total = 0L
+                    var lastReport = 0L
                     while (true) {
                         val n = input.read(buffer)
                         if (n < 0) break
                         output.write(buffer, 0, n)
                         total += n
+                        if (total - lastReport >= 512 * 1024 || (expectedBytes > 0 && total == expectedBytes)) {
+                            val downloadedMb = total / (1024.0 * 1024.0)
+                            val line = if (expectedBytes > 0) {
+                                val percent = (total * 100 / expectedBytes).toInt().coerceIn(0, 100)
+                                val totalMb = expectedBytes / (1024.0 * 1024.0)
+                                "Downloading ${file.name} — $percent% (${"%.1f".format(Locale.US, downloadedMb)}/${"%.1f".format(Locale.US, totalMb)} MB)"
+                            } else {
+                                "Downloading ${file.name} — ${"%.1f".format(Locale.US, downloadedMb)} MB"
+                            }
+                            progress(line)
+                            lastReport = total
+                        }
                     }
                 }
             }
             if (file.exists()) file.delete()
             if (expectedSha256 != null) {
+                progress("Verifying SHA-256: ${file.name}")
                 val digest = MessageDigest.getInstance("SHA-256")
                 temp.inputStream().use { input ->
                     val buffer = ByteArray(64 * 1024)
@@ -362,6 +380,7 @@ class ToolchainManager(private val context: Context) {
                 }
             }
             if (!temp.renameTo(file)) error("Could not store $label.")
+            progress("Downloaded: ${file.name} (${file.length() / (1024 * 1024)} MB)")
         }
     }
 
