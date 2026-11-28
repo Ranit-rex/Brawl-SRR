@@ -209,7 +209,7 @@ class BuildClient(private val context: Context) {
                 if (!linker.canExecute()) error("Android 64-bit system linker is unavailable.")
                 val command = if (wrapper.isFile && wrapperJar.isFile) {
                     log("Using project Gradle Wrapper via Android system linker.")
-                    listOf(linker.absolutePath, "--argv0=${java.absolutePath}", java.absolutePath, "-cp", wrapperJar.absolutePath,
+                    listOf(linker.absolutePath, java.absolutePath, "-cp", wrapperJar.absolutePath,
                         "org.gradle.wrapper.GradleWrapperMain") + gradleArgs
                 } else {
                     log("Gradle Wrapper not included. Preparing a compatible Gradle distribution on this phone…")
@@ -217,7 +217,7 @@ class BuildClient(private val context: Context) {
                     val classpath = File(gradleHome, "lib/*").absolutePath +
                         File.pathSeparator + File(gradleHome, "lib/plugins/*").absolutePath
                     log("Using local Gradle distribution via Android system linker: ${gradleHome.name}")
-                    listOf(linker.absolutePath, "--argv0=${java.absolutePath}", java.absolutePath, "-cp", classpath,
+                    listOf(linker.absolutePath, java.absolutePath, "-cp", classpath,
                         "org.gradle.launcher.GradleMain") + gradleArgs
                 }
                 val process = ProcessBuilder(command)
