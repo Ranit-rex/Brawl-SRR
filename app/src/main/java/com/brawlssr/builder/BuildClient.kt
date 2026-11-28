@@ -196,12 +196,7 @@ class BuildClient(private val context: Context) {
                         environment()["GRADLE_USER_HOME"] = File(root, "gradle-cache").absolutePath
                         environment()["HOME"] = context.filesDir.absolutePath
                         environment()["PATH"] = envPath
-                        environment()["JAVA_TOOL_OPTIONS"] = "-XX:-UseCompressedOops -Xint"
-                environment()["LD_LIBRARY_PATH"] = listOf(
-                    File(javaHome, "lib").absolutePath,
-                    File(javaHome, "lib/server").absolutePath,
-                    System.getenv("LD_LIBRARY_PATH").orEmpty()
-                ).filter { it.isNotBlank() }.joinToString(File.pathSeparator)
+                                environment()["JAVA_TOOL_OPTIONS"] = "-XX:-UseCompressedOops -Xint"
                         environment()["LD_LIBRARY_PATH"] = listOf(
                             File(jdk, "lib").absolutePath,
                             File(jdk, "lib/server").absolutePath,
