@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: brawl-ssr-build-engine
+    runtime: docker
+    plan: 2c-4g
+    region: singapore
+    dockerfilePath: ./builder-engine/Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    disk:
+      name: brawl-ssr-build-data
+      mountPath: /var/data
+      sizeGB: 20
+    envVars:
+      - key: BUILDER_API_KEY
+        generateValue: true
+      - key: DATA_DIR
+        value: /var/data
