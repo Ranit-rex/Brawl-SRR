@@ -527,9 +527,25 @@ class ToolchainManager(private val context: Context) {
         }
     }
 
+    // Avoid FileTreeWalk: on Android it can throw
+    // "<path>: cannot list files in directory" when any nested directory
+    // is unreadable. Search only below the supplied app-private root and
+    // skip inaccessible folders instead of aborting toolchain setup.
     private fun findNamed(root: File, name: String): File? {
-        if (!root.exists()) return null
-        root.walkTopDown().maxDepth(8).firstOrNull { it.isFile && it.name == name }?.let { return it }
+        if (!root.exists() || !root.isDirectory) return null
+        val pending = java.util.ArrayDeque<Pair<File, Int>>()
+        pending.add(root to 0)
+        while (pending.isNotEmpty()) {
+            val (current, depth) = pending.removeFirst()
+            if (current.isFile && current.name == name) return current
+            if (!current.isDirectory || depth >= 8) continue
+            val children = try { current.listFiles() } catch (_: SecurityException) { null }
+                ?: continue
+            for (child in children) {
+                if (try { Files.isSymbolicLink(child.toPath()) } catch (_: Exception) { false }) continue
+                pending.add(child to depth + 1)
+            }
+        }
         return null
     }
 
