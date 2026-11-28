@@ -166,6 +166,21 @@ class BuildClient(private val context: Context) {
                 if (wrapper.isFile) wrapper.setExecutable(true, false)
                 val sdk = toolchain.sdkDir()
                 val jdk = toolchain.javaHome()
+                val java = File(jdk, "bin/java")
+                // Gradle's daemon launcher uses execve(JAVA_HOME/bin/java). Android
+                // mounts filesDir noexec, so provide an executable shim from the
+                // APK-extracted nativeLibraryDir and forward it through linker64.
+                val nativeJavaShim = File(context.applicationInfo.nativeLibraryDir, "libgradlejava.so")
+                if (!nativeJavaShim.isFile) {
+                    error("Android Java launcher shim is missing from nativeLibraryDir. Reinstall the latest Builder APK.")
+                }
+                val gradleJavaHome = File(root, "gradle-daemon-jdk")
+                val gradleJavaBin = File(gradleJavaHome, "bin")
+                gradleJavaBin.mkdirs()
+                val gradleJava = File(gradleJavaBin, "java")
+                if (gradleJava.exists() || Files.isSymbolicLink(gradleJava.toPath())) gradleJava.delete()
+                Files.createSymbolicLink(gradleJava.toPath(), nativeJavaShim.toPath())
+                if (!gradleJava.exists()) error("Could not link the Android executable Java shim.")
                 val aapt2 = File(sdk, "build-tools/34.0.4/aapt2")
                 if (!aapt2.exists()) error("Android ARM64 aapt2 tool is missing. Reinstall Build Tools.")
                 val initScript = File(root, "androidide-local-build.init.gradle")
@@ -190,7 +205,6 @@ class BuildClient(private val context: Context) {
                     File(sdk, "build-tools/34.0.4").absolutePath,
                     System.getenv("PATH").orEmpty()
                 ).joinToString(File.pathSeparator)
-                val java = File(jdk, "bin/java")
                 val jliLibrary = safeWalkFiles(jdk, 8).firstOrNull {
                     it.isFile && it.name == "libjli.so"
                 } ?: error("JDK runtime library libjli.so is missing. Delete the installed toolchain and reinstall Build Tools.")
@@ -223,16 +237,21 @@ class BuildClient(private val context: Context) {
                     val existing = propertiesFile.takeIf { it.isFile }?.readLines().orEmpty()
                     val retained = existing.filterNot {
                         val key = it.substringBefore("=").trim()
-                        key == "org.gradle.jvmargs" || key == "org.gradle.daemon"
+                        key == "org.gradle.jvmargs" || key == "org.gradle.daemon" ||
+                            key == "org.gradle.java.home"
                     }
                     propertiesFile.parentFile?.mkdirs()
                     propertiesFile.writeText(
-                        (retained + listOf("org.gradle.jvmargs=$gradleJvmArgs", "org.gradle.daemon=false"))
-                            .joinToString("\n", postfix = "\n")
+                        (retained + listOf(
+                            "org.gradle.jvmargs=$gradleJvmArgs",
+                            "org.gradle.daemon=false",
+                            "org.gradle.java.home=${gradleJavaHome.absolutePath}"
+                        )).joinToString("\n", postfix = "\n")
                     )
                     val verified = propertiesFile.readLines()
                     check(verified.any { it.trim() == "org.gradle.jvmargs=$gradleJvmArgs" } &&
-                        verified.any { it.trim() == "org.gradle.daemon=false" }) {
+                        verified.any { it.trim() == "org.gradle.daemon=false" } &&
+                        verified.any { it.trim() == "org.gradle.java.home=${gradleJavaHome.absolutePath}" }) {
                         "Could not enforce no-daemon JVM settings in ${propertiesFile.absolutePath}"
                     }
                 }
@@ -257,6 +276,7 @@ class BuildClient(private val context: Context) {
                 if (!linker.canExecute()) error("Android 64-bit system linker is unavailable.")
                 val command = if (wrapper.isFile && wrapperJar.isFile) {
                     log("Using project Gradle Wrapper via Android system linker.")
+                    log("Gradle daemon Java exec shim: ${gradleJava.absolutePath}")
                     listOf(linker.absolutePath, java.absolutePath, java.absolutePath, "-cp", wrapperJar.absolutePath,
                         "org.gradle.wrapper.GradleWrapperMain") + gradleArgs
                 } else {
@@ -265,6 +285,7 @@ class BuildClient(private val context: Context) {
                     val classpath = File(gradleHome, "lib/*").absolutePath +
                         File.pathSeparator + File(gradleHome, "lib/plugins/*").absolutePath
                     log("Using local Gradle distribution via Android system linker: ${gradleHome.name}")
+                    log("Gradle daemon Java exec shim: ${gradleJava.absolutePath}")
                     listOf(linker.absolutePath, java.absolutePath, java.absolutePath, "-cp", classpath,
                         "org.gradle.launcher.GradleMain") + gradleArgs
                 }
@@ -272,7 +293,8 @@ class BuildClient(private val context: Context) {
                     .directory(gradleRoot)
                     .redirectErrorStream(true)
                     .apply {
-                        environment()["JAVA_HOME"] = jdk.absolutePath
+                        environment()["JAVA_HOME"] = gradleJavaHome.absolutePath
+                        environment()["BRAWLSSR_REAL_JAVA"] = java.absolutePath
                         environment()["ANDROID_HOME"] = sdk.absolutePath
                         environment()["ANDROID_SDK_ROOT"] = sdk.absolutePath
                         environment()["GRADLE_USER_HOME"] = gradleUserHome.absolutePath
