@@ -73,7 +73,7 @@ private fun BuilderScreen() {
     val scope = rememberCoroutineScope()
 
     fun saveRuns(runs: List<BuildRun>) {
-        history = runs.distinctBy { it.id }.sortedByDescending { it.createdAt }.take(50)
+        history = (history + runs).distinctBy { it.id }.sortedByDescending { it.createdAt }.take(200)
         prefs.edit().putString("runs", encodeHistory(history)).apply()
     }
 
@@ -260,9 +260,9 @@ private fun BuilderScreen() {
                                 scope.launch {
                                     downloadingId = run.id
                                     try {
-                                        val file = BuildClient(token).downloadApk(context, run.id)
-                                        message = "APK saved: ${file.name}"
-                                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+                                        val apk = BuildClient(token).downloadApk(context, run.id)
+                                        message = "APK permanently saved to Downloads/Brawl SSR: ${apk.displayName}"
+                                        val uri = apk.uri
                                         val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
                                             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                         if (android.os.Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
@@ -282,7 +282,7 @@ private fun BuilderScreen() {
                 }
             }
 
-            Text("Builds run on a cloud runner. The app controls the build, tracks history, shows logs and downloads the APK. Your phone does not need to compile the source code.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
+            Text("APKs are saved to your phone at Downloads/Brawl SSR and remain after uninstall. Build history is cached locally on this device.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
         }
     }
 
