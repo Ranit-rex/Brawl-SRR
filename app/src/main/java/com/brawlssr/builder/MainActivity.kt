@@ -34,6 +34,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.io.File
+import java.util.zip.ZipFile
 
 private val Ink = Color(0xFF101114)
 private val Panel = Color(0xFF1B1D22)
@@ -65,6 +66,7 @@ private fun BuilderScreen() {
     var repositoryBranch by remember { mutableStateOf("main") }
     var githubToken by remember { mutableStateOf("") }
     var repositoryZip by remember { mutableStateOf<File?>(null) }
+    var repositoryInfo by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf("Local builder ready") }
     var details by remember { mutableStateOf("Install the build tools once, then compile Android projects directly on this phone.") }
     var busy by remember { mutableStateOf(false) }
@@ -186,7 +188,7 @@ private fun BuilderScreen() {
                 SectionCard("02  CONNECT GITHUB REPOSITORY", "Paste a repository URL and branch. The source ZIP is downloaded to this phone; Gradle compilation stays on-device.") {
                     OutlinedTextField(
                         value = repositoryUrl,
-                        onValueChange = { repositoryUrl = it; repositoryZip = null },
+                        onValueChange = { repositoryUrl = it; repositoryZip = null; repositoryInfo = null },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         label = { Text("GitHub repository URL") },
@@ -195,7 +197,7 @@ private fun BuilderScreen() {
                     )
                     OutlinedTextField(
                         value = repositoryBranch,
-                        onValueChange = { repositoryBranch = it; repositoryZip = null },
+                        onValueChange = { repositoryBranch = it; repositoryZip = null; repositoryInfo = null },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         label = { Text("Branch") },
@@ -204,7 +206,7 @@ private fun BuilderScreen() {
                     )
                     OutlinedTextField(
                         value = githubToken,
-                        onValueChange = { githubToken = it; repositoryZip = null },
+                        onValueChange = { githubToken = it; repositoryZip = null; repositoryInfo = null },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         label = { Text("GitHub token (private repos only)") },
@@ -223,9 +225,10 @@ private fun BuilderScreen() {
                                         handler.post { details = line; liveLog = (liveLog + line + "\n").takeLast(5000) }
                                     }
                                     selectedFile = null
-                                    selectedName = repositoryUrl.substringAfterLast('/').ifBlank { "github-project" } + "-" + repositoryBranch + ".zip"
+                                    selectedName = repositoryUrl.trimEnd('/').substringAfterLast('/').ifBlank { "github-project" } + "-" + repositoryBranch + ".zip"
+                                    repositoryInfo = inspectRepositoryZip(repositoryZip!!)
                                     status = "GitHub repository connected"
-                                    details = "Source downloaded. Next tap Build APK on this phone."
+                                    details = "Source ZIP saved on this phone. Project details detected below. Tap Build APK to compile this exact downloaded source locally."
                                 } catch (e: Exception) {
                                     status = "GitHub connection failed"
                                     details = e.message ?: "Could not download repository."
@@ -242,7 +245,15 @@ private fun BuilderScreen() {
                         Spacer(Modifier.width(8.dp))
                         Text(if (busy) "Connecting…" else "Connect GitHub Repository", fontWeight = FontWeight.Bold)
                     }
-                    if (repositoryZip != null) Text("Connected: $selectedName", color = Accent, fontSize = 12.sp)
+                    if (repositoryZip != null) {
+                        Text("Downloaded to this phone: $selectedName", color = Accent, fontSize = 12.sp)
+                        repositoryInfo?.let { info ->
+                            Column(Modifier.fillMaxWidth().background(Color(0xFF111318), RoundedCornerShape(12.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("REPOSITORY DETAILS", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                                Text(info, color = Color.White, fontSize = 11.sp, lineHeight = 16.sp)
+                            }
+                        }
+                    }
                 }
 
                 SectionCard("03  OR SELECT PROJECT ZIP", "Choose a ZIP containing your Gradle project, including gradlew and gradle/wrapper.") {
@@ -271,7 +282,7 @@ private fun BuilderScreen() {
                                         details = line.take(180)
                                     }
                                 } else client.start(uri!!, selectedName.ifBlank { "android-project.zip" }, history.size + 1) { line ->
-                                    handler.post { liveLog = (liveLog + line + "\\n").takeLast(7000); details = line.take(180) }
+                                    handler.post { liveLog = (liveLog + line + "\n").takeLast(7000); details = line.take(180) }
                                 }
                                 saveRun(run)
                                 status = if (run.conclusion == "success") "Build successful" else "Build failed"
@@ -415,6 +426,32 @@ private fun SectionCard(title: String, subtitle: String, content: @Composable Co
         Text(subtitle, color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
         content()
     }
+}
+
+
+private fun inspectRepositoryZip(file: File): String = try {
+    ZipFile(file).use { zip ->
+        val entries = zip.entries().asSequence().filterNot { it.isDirectory }.toList()
+        val gradleFiles = entries.map { it.name.substringAfter('/', it.name) }
+            .filter { it.endsWith("build.gradle") || it.endsWith("build.gradle.kts") || it.endsWith("settings.gradle") || it.endsWith("settings.gradle.kts") }
+            .distinct()
+        val manifests = entries.filter { it.name.endsWith("/src/main/AndroidManifest.xml") || it.name.endsWith("AndroidManifest.xml") }
+        val modules = gradleFiles.filter { it.endsWith("build.gradle") || it.endsWith("build.gradle.kts") }
+            .map { it.substringBeforeLast('/') }.filter { it.isNotBlank() }.distinct()
+        val root = entries.firstOrNull { it.name.endsWith("/settings.gradle") || it.name.endsWith("/settings.gradle.kts") }
+        val wrapper = entries.any { it.name.endsWith("/gradle/wrapper/gradle-wrapper.jar") }
+        buildString {
+            appendLine("Files in source ZIP: ${entries.size}")
+            appendLine("Gradle build files: ${gradleFiles.size}")
+            appendLine("Detected modules: ${modules.joinToString().ifBlank { "Not detected" }}")
+            appendLine("Settings file: ${root?.name?.substringAfter('/', root.name) ?: "Not found"}")
+            append("Gradle wrapper: ${if (wrapper) "Present" else "Missing"}")
+            if (manifests.isNotEmpty()) appendLine().append("Android manifest: Present")
+            else appendLine().append("Android manifest: Not found")
+        }.trim()
+    }
+} catch (e: Exception) {
+    "ZIP downloaded, but project inspection failed: ${e.message ?: "unknown error"}"
 }
 
 private fun formatDate(value: String): String = try {
