@@ -233,7 +233,7 @@ class BuildClient(private val context: Context) {
                     val verified = propertiesFile.readLines()
                     check(verified.any { it.trim() == "org.gradle.jvmargs=$gradleJvmArgs" } &&
                         verified.any { it.trim() == "org.gradle.daemon=false" }) {
-                        "Could not enforce no-daemon JVM settings in \${propertiesFile.absolutePath}"
+                        "Could not enforce no-daemon JVM settings in ${propertiesFile.absolutePath}"
                     }
                 }
                 // Project-level gradle.properties overrides GRADLE_USER_HOME properties.
