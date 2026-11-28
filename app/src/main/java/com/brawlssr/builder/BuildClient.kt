@@ -331,7 +331,7 @@ class ToolchainManager(context: Context) {
                 } else {
                     target.parentFile?.mkdirs()
                     FileOutputStream(target).use { out ->
-                        var remaining = entry.size
+                        var remaining = entry.size.toLong()
                         val buffer = ByteArray(64 * 1024)
                         while (remaining > 0) {
                             val read = tar.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
@@ -340,7 +340,7 @@ class ToolchainManager(context: Context) {
                             remaining -= read
                         }
                     }
-                    target.setExecutable((entry.mode and 0b001001001) != 0, false)
+                    target.setExecutable((entry.mode.toInt() and 0b001001001) != 0, false)
                     target.setReadable(true, false)
                 }
             }
