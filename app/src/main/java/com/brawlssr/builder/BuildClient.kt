@@ -175,8 +175,14 @@ class BuildClient(private val context: Context) {
                     File(sdk, "build-tools/34.0.4").absolutePath,
                     System.getenv("PATH").orEmpty()
                 ).joinToString(File.pathSeparator)
+                val java = File(jdk, "bin/java")
+                val wrapperJar = File(gradleRoot, "gradle/wrapper/gradle-wrapper.jar")
+                if (!wrapperJar.isFile) error("gradle/wrapper/gradle-wrapper.jar is missing.")
                 val command = listOf(
-                    "/system/bin/sh", wrapper.absolutePath,
+                    "/system/bin/linker64",
+                    java.absolutePath,
+                    "-classpath", wrapperJar.absolutePath,
+                    "org.gradle.wrapper.GradleWrapperMain",
                     "--no-daemon", "--stacktrace", "--init-script", initScript.absolutePath, "assembleDebug",
                     "-Pandroid.aapt2FromMavenOverride=${aapt2.absolutePath}"
                 )
@@ -191,6 +197,16 @@ class BuildClient(private val context: Context) {
                         environment()["HOME"] = context.filesDir.absolutePath
                         environment()["PATH"] = envPath
                         environment()["JAVA_TOOL_OPTIONS"] = "-XX:-UseCompressedOops -Xint"
+                environment()["LD_LIBRARY_PATH"] = listOf(
+                    File(javaHome, "lib").absolutePath,
+                    File(javaHome, "lib/server").absolutePath,
+                    System.getenv("LD_LIBRARY_PATH").orEmpty()
+                ).filter { it.isNotBlank() }.joinToString(File.pathSeparator)
+                        environment()["LD_LIBRARY_PATH"] = listOf(
+                            File(jdk, "lib").absolutePath,
+                            File(jdk, "lib/server").absolutePath,
+                            System.getenv("LD_LIBRARY_PATH").orEmpty()
+                        ).filter { it.isNotBlank() }.joinToString(File.pathSeparator)
                     }
                     .start()
                 process.inputStream.bufferedReader().useLines { lines -> lines.forEach { line -> log(line) } }
@@ -265,7 +281,7 @@ class ToolchainManager(private val context: Context) {
     fun isInstalled(): Boolean =
         File(sdk, "build-tools/34.0.4/aapt2").exists() &&
         File(sdk, "platforms/android-35/android.jar").exists() &&
-        findNamed(jdk, "java")?.canExecute() == true
+        findNamed(jdk, "java")?.isFile == true
 
     suspend fun install(progress: (String) -> Unit) = withContext(Dispatchers.IO) {
         if (Build.SUPPORTED_ABIS.none { it == "arm64-v8a" }) {
@@ -438,6 +454,7 @@ class ToolchainManager(private val context: Context) {
         val java = File(javaHome, "bin/java")
         val classpath = File(toolsHome, "lib/*").absolutePath
         val command = listOf(
+            "/system/bin/linker64",
             java.absolutePath,
             "-Dcom.android.sdklib.toolsdir=${toolsHome.absolutePath}",
             "-classpath", classpath,
