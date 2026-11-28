@@ -22,8 +22,8 @@ android {
         applicationId = "com.brawlssr.builder"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.2.1"
+        versionCode = 5
+        versionName = "1.2.2"
     }
     signingConfigs {
         create("release") {
@@ -49,6 +49,13 @@ android {
     }
     kotlinOptions {
         jvmTarget = "17"
+    }
+    packaging {
+        jniLibs {
+            // The Gradle daemon shim must be extracted to nativeLibraryDir so
+            // Android permits execve; app-private filesDir is mounted noexec.
+            useLegacyPackaging = true
+        }
     }
     buildFeatures { compose = true }
 }
