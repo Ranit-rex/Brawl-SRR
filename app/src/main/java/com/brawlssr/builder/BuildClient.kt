@@ -113,6 +113,19 @@ class BuildClient(private val context: Context) {
                 val jdk = toolchain.javaHome()
                 val aapt2 = File(sdk, "build-tools/34.0.4/aapt2")
                 if (!aapt2.exists()) error("Android ARM64 aapt2 tool is missing. Reinstall Build Tools.")
+                val initScript = File(root, "androidide-local-build.init.gradle")
+                initScript.writeText("""
+                    gradle.beforeProject { project ->
+                        ['com.android.application', 'com.android.library', 'com.android.dynamic-feature', 'com.android.test'].each { pluginId ->
+                            project.plugins.withId(pluginId) {
+                                def androidExtension = project.extensions.findByName('android')
+                                if (androidExtension != null) {
+                                    androidExtension.buildToolsVersion = '34.0.4'
+                                }
+                            }
+                        }
+                    }
+                """.trimIndent())
                 log("Project ready. Starting Gradle on this Android device…")
                 log("Java: ${jdk.absolutePath}")
                 log("Android SDK: ${sdk.absolutePath}")
@@ -124,7 +137,7 @@ class BuildClient(private val context: Context) {
                 ).joinToString(File.pathSeparator)
                 val command = listOf(
                     "/system/bin/sh", wrapper.absolutePath,
-                    "--no-daemon", "--stacktrace", "assembleDebug",
+                    "--no-daemon", "--stacktrace", "--init-script", initScript.absolutePath, "assembleDebug",
                     "-Pandroid.aapt2FromMavenOverride=${aapt2.absolutePath}"
                 )
                 val process = ProcessBuilder(command)
