@@ -314,30 +314,18 @@ class ToolchainManager(private val context: Context) {
             }
         }
 
-        val toolsArchive = File(base, "cmdline-tools.tar.xz")
-        download("https://github.com/AndroidIDEOfficial/androidide-tools/releases/download/sdk/cmdline-tools.tar.xz",
-            toolsArchive, "Android SDK command-line tools", progress)
-        extract(toolsArchive, sdk, "xz")
-        toolsArchive.delete()
-
-        val buildToolsArchive = File(base, "build-tools-34.0.4-aarch64.tar.xz")
-        download("https://github.com/AndroidIDEOfficial/androidide-tools/releases/download/v34.0.4/build-tools-34.0.4-aarch64.tar.xz",
-            buildToolsArchive, "Android ARM64 build-tools", progress)
-        extract(buildToolsArchive, sdk, "xz")
-        buildToolsArchive.delete()
-
-        val platformToolsArchive = File(base, "platform-tools-34.0.4-aarch64.tar.xz")
-        download("https://github.com/AndroidIDEOfficial/androidide-tools/releases/download/v34.0.4/platform-tools-34.0.4-aarch64.tar.xz",
-            platformToolsArchive, "Android platform-tools", progress)
-        extract(platformToolsArchive, sdk, "xz")
-        platformToolsArchive.delete()
-
-        val sdkManager = findNamed(sdk, "sdkmanager")
-            ?: error("sdkmanager was not found in the Android command-line tools archive.")
-        val javaHome = javaHome()
-        progress("Installing Android API 35 platform locally…")
-        runTool(sdkManager, javaHome, listOf("--sdk_root=${sdk.absolutePath}", "--licenses"), progress, acceptLicenses = true)
-        runTool(sdkManager, javaHome, listOf("--sdk_root=${sdk.absolutePath}", "platforms;android-35"), progress)
+        // Install Android API 35 directly from Google's official platform archive.
+        // This avoids launching sdkmanager through Android's dynamic linker, which
+        // incorrectly forwards JVM classpath flags to SdkManagerCli on some devices.
+        val platformArchive = File(base, "platform-35_r02.zip")
+        download(
+            "https://dl.google.com/android/repository/platform-35_r02.zip",
+            platformArchive,
+            "Android SDK Platform 35",
+            progress
+        )
+        extractZip(platformArchive, sdk)
+        platformArchive.delete()
         if (!isInstalled()) error("Toolchain setup finished, but Android API 35 or ARM64 build-tools are missing.")
         marker.writeText("ready")
         progress("LOCAL BUILD ENGINE READY — builds now compile on this phone.")
@@ -442,49 +430,33 @@ class ToolchainManager(private val context: Context) {
         }
     }
 
+    private fun extractZip(archive: File, destination: File) {
+        destination.mkdirs()
+        java.util.zip.ZipInputStream(BufferedInputStream(FileInputStream(archive))).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                val target = File(destination, entry.name)
+                val basePath = destination.canonicalPath + File.separator
+                if (!target.canonicalPath.startsWith(basePath)) {
+                    zip.closeEntry()
+                    continue
+                }
+                if (entry.isDirectory) {
+                    target.mkdirs()
+                } else {
+                    target.parentFile?.mkdirs()
+                    FileOutputStream(target).use { output -> zip.copyTo(output) }
+                    target.setReadable(true, false)
+                }
+                zip.closeEntry()
+            }
+        }
+    }
+
     private fun findNamed(root: File, name: String): File? {
         if (!root.exists()) return null
         root.walkTopDown().maxDepth(8).firstOrNull { it.isFile && it.name == name }?.let { return it }
         return null
     }
 
-    private fun runTool(script: File, javaHome: File, args: List<String>, progress: (String) -> Unit, acceptLicenses: Boolean = false) {
-        val toolsHome = script.parentFile?.parentFile ?: error("Invalid Android SDK manager path.")
-        val java = File(javaHome, "bin/java")
-        val jliLibrary = javaHome.walkTopDown().maxDepth(8).firstOrNull {
-            it.isFile && it.name == "libjli.so"
-        } ?: error("JDK runtime library libjli.so is missing. Reinstall the local build tools.")
-        val jdkLibraryPaths = (javaHome.walkTopDown().maxDepth(8)
-            .filter { it.isDirectory && (it.name == "lib" || it.name == "server" || it.name == "aarch64") }
-            .map { it.absolutePath }.toList() + jliLibrary.parentFile.absolutePath).distinct()
-        val classpath = File(toolsHome, "lib/*").absolutePath
-        // Pass the SDK-manager system property through JAVA_TOOL_OPTIONS.
-        // The Android linker launcher can forward a leading -D option to the
-        // SDK-manager CLI instead of having the Java VM consume it.
-        val command = listOf(
-            "/system/bin/linker64",
-            java.absolutePath,
-            "-cp", classpath,
-            "com.android.sdklib.tool.sdkmanager.SdkManagerCli"
-        ) + args
-        val process = ProcessBuilder(command)
-            .directory(sdk)
-            .redirectErrorStream(true)
-            .apply {
-                environment()["JAVA_HOME"] = javaHome.absolutePath
-                environment()["ANDROID_HOME"] = sdk.absolutePath
-                environment()["ANDROID_SDK_ROOT"] = sdk.absolutePath
-                environment()["PATH"] = File(javaHome, "bin").absolutePath + File.pathSeparator + System.getenv("PATH").orEmpty()
-                environment()["JAVA_TOOL_OPTIONS"] = "-XX:-UseCompressedOops -Xint -Dcom.android.sdklib.toolsdir=${toolsHome.absolutePath}"
-                environment()["LD_LIBRARY_PATH"] = (jdkLibraryPaths +
-                    System.getenv("LD_LIBRARY_PATH").orEmpty().split(File.pathSeparator))
-                    .filter { it.isNotBlank() }.distinct().joinToString(File.pathSeparator)
-            }.start()
-        if (acceptLicenses) {
-            process.outputStream.use { it.write(("y\n".repeat(100)).toByteArray()) }
-        }
-        process.inputStream.bufferedReader().useLines { lines -> lines.forEach { progress(it) } }
-        val code = process.waitFor()
-        if (code != 0) error("Android SDK manager failed (exit $code).")
-    }
 }
