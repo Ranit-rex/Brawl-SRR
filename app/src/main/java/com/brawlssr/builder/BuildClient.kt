@@ -158,15 +158,12 @@ class BuildClient(private val context: Context) {
                         }
                     }
                 } ?: error("Could not read selected ZIP file.")
-                var gradleRoot = projectDir
-                if (!File(gradleRoot, "settings.gradle").exists() && !File(gradleRoot, "settings.gradle.kts").exists()) {
-                    gradleRoot = projectDir.listFiles()?.firstOrNull { it.isDirectory &&
-                        (File(it, "settings.gradle").exists() || File(it, "settings.gradle.kts").exists()) }
-                        ?: error("No Gradle project found. ZIP must contain settings.gradle(.kts) and gradlew.")
-                }
+                val settingsFile = safeWalkFiles(projectDir, 6).firstOrNull {
+                    it.isFile && (it.name == "settings.gradle" || it.name == "settings.gradle.kts")
+                } ?: error("No Gradle project found. ZIP must contain settings.gradle or settings.gradle.kts.")
+                val gradleRoot = settingsFile.parentFile ?: projectDir
                 val wrapper = File(gradleRoot, "gradlew")
-                if (!wrapper.exists()) error("gradlew is missing. Include Gradle Wrapper files in the ZIP.")
-                wrapper.setExecutable(true, false)
+                if (wrapper.isFile) wrapper.setExecutable(true, false)
                 val sdk = toolchain.sdkDir()
                 val jdk = toolchain.javaHome()
                 val aapt2 = File(sdk, "build-tools/34.0.4/aapt2")
@@ -201,15 +198,23 @@ class BuildClient(private val context: Context) {
                     .filter { it.isDirectory && (it.name == "lib" || it.name == "server" || it.name == "aarch64") }
                     .map { it.absolutePath }.toList() + jliLibrary.parentFile.absolutePath).distinct()
                 val wrapperJar = File(gradleRoot, "gradle/wrapper/gradle-wrapper.jar")
-                if (!wrapperJar.isFile) error("gradle/wrapper/gradle-wrapper.jar is missing.")
-                val command = listOf(
-                    "/system/bin/linker64",
-                    java.absolutePath,
-                    "-cp", wrapperJar.absolutePath,
-                    "org.gradle.wrapper.GradleWrapperMain",
+                val gradleArgs = listOf(
                     "--no-daemon", "--stacktrace", "--init-script", initScript.absolutePath, "assembleDebug",
                     "-Pandroid.aapt2FromMavenOverride=${aapt2.absolutePath}"
                 )
+                val command = if (wrapper.isFile && wrapperJar.isFile) {
+                    log("Using project Gradle Wrapper.")
+                    listOf("/system/bin/linker64", java.absolutePath, "-cp", wrapperJar.absolutePath,
+                        "org.gradle.wrapper.GradleWrapperMain") + gradleArgs
+                } else {
+                    log("Gradle Wrapper not included. Preparing a compatible Gradle distribution on this phone…")
+                    val gradleHome = ensureGradleDistribution(gradleRoot, onLog)
+                    val classpath = File(gradleHome, "lib/*").absolutePath +
+                        File.pathSeparator + File(gradleHome, "lib/plugins/*").absolutePath
+                    log("Using local Gradle distribution: ${gradleHome.name}")
+                    listOf("/system/bin/linker64", java.absolutePath, "-cp", classpath,
+                        "org.gradle.launcher.GradleMain") + gradleArgs
+                }
                 val process = ProcessBuilder(command)
                     .directory(gradleRoot)
                     .redirectErrorStream(true)
@@ -273,6 +278,95 @@ class BuildClient(private val context: Context) {
             throw e
         }
         DownloadedApk(uri, apk.name)
+    }
+
+    private fun ensureGradleDistribution(projectDir: File, progress: (String) -> Unit): File {
+        val wrapperProperties = File(projectDir, "gradle/wrapper/gradle-wrapper.properties")
+        val propertiesText = wrapperProperties.takeIf { it.isFile }?.readText().orEmpty()
+        val wrapperVersion = Regex("""gradle-([0-9]+(?:\\.[0-9]+){1,2})-(?:bin|all)\\.zip""")
+            .find(propertiesText)?.groupValues?.get(1)
+        val projectText = safeWalkFiles(projectDir, 5)
+            .filter { it.isFile && (it.name.endsWith(".gradle") || it.name.endsWith(".gradle.kts") || it.name == "libs.versions.toml") }
+            .take(80).joinToString("\\n") { runCatching { it.readText().take(200_000) }.getOrDefault("") }
+        val agp = Regex("""(?:com\\.android\\.tools\\.build:gradle:|com\\.android\\.(?:application|library)["']?\\s*(?:version\\s*)?["'])([0-9]+\\.[0-9]+)""")
+            .find(projectText)?.groupValues?.get(1)
+            ?: Regex("""(?m)^\\s*agp\\s*=\\s*["']([0-9]+\\.[0-9]+)""").find(projectText)?.groupValues?.get(1)
+        val inferred = when (agp) {
+            "8.8" -> "8.10.2"
+            "8.9", "8.10" -> "8.11.1"
+            "8.11", "8.12", "8.13" -> "8.13"
+            "9.0" -> "9.1.0"
+            "8.7" -> "8.9"
+            "8.6", "8.5" -> "8.7"
+            "8.4" -> "8.6"
+            "8.3" -> "8.4"
+            "8.2" -> "8.2"
+            "8.0", "8.1" -> "8.0.2"
+            else -> "8.9"
+        }
+        val version = wrapperVersion ?: inferred
+        val archive = File(root, "gradle-distributions/gradle-$version-bin.zip")
+        val gradleHome = File(archive.parentFile, "gradle-$version")
+        val launcher = safeWalkFiles(gradleHome, 5).firstOrNull { it.isFile && it.name.startsWith("gradle-launcher-") && it.name.endsWith(".jar") }
+        if (launcher != null) return launcher.parentFile.parentFile
+        archive.parentFile?.mkdirs()
+        if (!archive.isFile || archive.length() < 10_000_000L) {
+            val url = "https://services.gradle.org/distributions/gradle-$version-bin.zip"
+            progress("Downloading Gradle $version distribution (first build only)…")
+            http.newCall(Request.Builder().url(url).build()).execute().use { response ->
+                if (!response.isSuccessful) error("Gradle $version download failed: HTTP ${response.code}")
+                val body = response.body ?: error("Gradle distribution download was empty.")
+                val totalBytes = body.contentLength()
+                val temp = File(archive.parentFile, archive.name + ".part")
+                body.byteStream().use { input ->
+                    FileOutputStream(temp).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var total = 0L
+                        var reported = 0L
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                            total += count
+                            if (total - reported >= 2 * 1024 * 1024) {
+                                val mb = total / (1024.0 * 1024.0)
+                                val line = if (totalBytes > 0) "Downloading Gradle $version — ${(total * 100 / totalBytes).toInt()}% (${"%.1f".format(Locale.US, mb)} MB)"
+                                    else "Downloading Gradle $version — ${"%.1f".format(Locale.US, mb)} MB"
+                                progress(line)
+                                reported = total
+                            }
+                        }
+                    }
+                }
+                if (archive.exists()) archive.delete()
+                if (!temp.renameTo(archive)) error("Could not save Gradle distribution archive.")
+            }
+        } else {
+            progress("Using cached Gradle archive: ${archive.name}")
+        }
+        gradleHome.deleteRecursively()
+        gradleHome.mkdirs()
+        java.util.zip.ZipInputStream(BufferedInputStream(FileInputStream(archive))).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                val output = File(archive.parentFile, entry.name)
+                val base = archive.parentFile.canonicalPath + File.separator
+                if (!output.canonicalPath.startsWith(base)) {
+                    zip.closeEntry()
+                    continue
+                }
+                if (entry.isDirectory) output.mkdirs() else {
+                    output.parentFile?.mkdirs()
+                    FileOutputStream(output).use { zip.copyTo(it) }
+                }
+                zip.closeEntry()
+            }
+        }
+        val extractedLauncher = safeWalkFiles(gradleHome, 5).firstOrNull {
+            it.isFile && it.name.startsWith("gradle-launcher-") && it.name.endsWith(".jar")
+        } ?: error("Gradle $version archive extracted, but gradle-launcher.jar was not found.")
+        progress("Gradle $version ready.")
+        return extractedLauncher.parentFile.parentFile
     }
 
     private fun findApk(root: File): File? {
