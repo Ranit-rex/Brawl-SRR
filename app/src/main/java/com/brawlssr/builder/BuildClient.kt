@@ -14,6 +14,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okio.BufferedSink
+import okio.source
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
@@ -58,7 +59,7 @@ class BuildClient(
             override fun writeTo(sink: BufferedSink) {
                 val input = context.contentResolver.openInputStream(uri)
                     ?: error("Cannot read the selected ZIP file.")
-                input.use { source -> sink.outputStream().use { output -> source.copyTo(output) } }
+                input.source().use { source -> sink.writeAll(source) }
             }
         }
         val multipart = MultipartBody.Builder().setType(MultipartBody.FORM)
