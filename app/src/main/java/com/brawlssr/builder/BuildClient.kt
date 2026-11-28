@@ -202,17 +202,22 @@ class BuildClient(private val context: Context) {
                     "--no-daemon", "--stacktrace", "--init-script", initScript.absolutePath, "assembleDebug",
                     "-Pandroid.aapt2FromMavenOverride=${aapt2.absolutePath}"
                 )
+                // App-private filesDir can be mounted noexec on Android.
+                // Use Android linker to launch the ARM64 JDK from app storage.
+                java.setExecutable(true, false)
+                val linker = File("/system/bin/linker64")
+                if (!linker.canExecute()) error("Android 64-bit system linker is unavailable.")
                 val command = if (wrapper.isFile && wrapperJar.isFile) {
-                    log("Using project Gradle Wrapper.")
-                    listOf(java.absolutePath, "-cp", wrapperJar.absolutePath,
+                    log("Using project Gradle Wrapper via Android system linker.")
+                    listOf(linker.absolutePath, java.absolutePath, "-cp", wrapperJar.absolutePath,
                         "org.gradle.wrapper.GradleWrapperMain") + gradleArgs
                 } else {
                     log("Gradle Wrapper not included. Preparing a compatible Gradle distribution on this phone…")
                     val gradleHome = ensureGradleDistribution(gradleRoot, onLog)
                     val classpath = File(gradleHome, "lib/*").absolutePath +
                         File.pathSeparator + File(gradleHome, "lib/plugins/*").absolutePath
-                    log("Using local Gradle distribution: ${gradleHome.name}")
-                    listOf(java.absolutePath, "-cp", classpath,
+                    log("Using local Gradle distribution via Android system linker: ${gradleHome.name}")
+                    listOf(linker.absolutePath, java.absolutePath, "-cp", classpath,
                         "org.gradle.launcher.GradleMain") + gradleArgs
                 }
                 val process = ProcessBuilder(command)
