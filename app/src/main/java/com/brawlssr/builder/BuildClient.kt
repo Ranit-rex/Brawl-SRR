@@ -175,12 +175,31 @@ class BuildClient(private val context: Context) {
                     error("Android Java launcher shim is missing from nativeLibraryDir. Reinstall the latest Builder APK.")
                 }
                 val gradleJavaHome = File(root, "gradle-daemon-jdk")
-                val gradleJavaBin = File(gradleJavaHome, "bin")
-                gradleJavaBin.mkdirs()
-                val gradleJava = File(gradleJavaBin, "java")
-                if (gradleJava.exists() || Files.isSymbolicLink(gradleJava.toPath())) gradleJava.delete()
-                Files.createSymbolicLink(gradleJava.toPath(), nativeJavaShim.toPath())
+                // Gradle's daemon needs a complete JDK home, not only bin/java.
+                // If JAVA_HOME contains just the shim, the JVM cannot locate
+                // lib/modules and Kotlin DSL compilation reports missing java.lang.Object.
+                gradleJavaHome.mkdirs()
+                gradleJavaHome.listFiles()?.forEach { it.deleteRecursively() }
+                val realJdkEntries = jdk.listFiles()
+                    ?: error("Could not read the installed JDK directory.")
+                for (entry in realJdkEntries) {
+                    val target = File(gradleJavaHome, entry.name)
+                    if (entry.name == "bin" && entry.isDirectory) {
+                        target.mkdirs()
+                        entry.listFiles()?.forEach { tool ->
+                            val linkedTool = File(target, tool.name)
+                            val source = if (tool.name == "java") nativeJavaShim else tool
+                            Files.createSymbolicLink(linkedTool.toPath(), source.toPath())
+                        }
+                    } else {
+                        Files.createSymbolicLink(target.toPath(), entry.toPath())
+                    }
+                }
+                val gradleJava = File(gradleJavaHome, "bin/java")
                 if (!gradleJava.exists()) error("Could not link the Android executable Java shim.")
+                if (!File(gradleJavaHome, "lib/modules").isFile) {
+                    error("Installed JDK is missing lib/modules. Delete the local toolchain and reinstall Build Tools.")
+                }
                 val aapt2 = File(sdk, "build-tools/34.0.4/aapt2")
                 if (!aapt2.exists()) error("Android ARM64 aapt2 tool is missing. Reinstall Build Tools.")
                 val initScript = File(root, "androidide-local-build.init.gradle")
