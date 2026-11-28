@@ -76,11 +76,12 @@ class BuildClient(private val context: Context) {
             }
             val run = BuildRun(id, number, filename, "in_progress", null, now, now, "Local project ZIP", "device")
             var conclusion = "failure"
-            var finalStatus = "completed"
+            var workingProject: File? = null
             try {
                 val toolchain = ToolchainManager(context)
                 if (!toolchain.isInstalled()) error("Local build tools are not installed. Tap Install Build Tools first.")
                 val projectDir = File(projects, id)
+                workingProject = projectDir
                 projectDir.mkdirs()
                 log("BRAWL SSR — ON-DEVICE BUILD")
                 log("Extracting project ZIP on this phone…")
@@ -166,8 +167,9 @@ class BuildClient(private val context: Context) {
                 log(e.stackTraceToString())
                 conclusion = "failure"
             }
-            wakeLock.release()
-            BuildRun(id, number, filename, finalStatus, conclusion, now, timestamp(), "Local project ZIP", "device")
+            workingProject?.deleteRecursively()
+            if (wakeLock.isHeld) wakeLock.release()
+            BuildRun(id, number, filename, "completed", conclusion, now, timestamp(), "Local project ZIP", "device")
         }
 
     suspend fun logs(id: String): String = withContext(Dispatchers.IO) {
