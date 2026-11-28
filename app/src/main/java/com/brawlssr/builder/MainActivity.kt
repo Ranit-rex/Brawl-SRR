@@ -64,7 +64,7 @@ private fun BuilderScreen() {
     var repositoryUrl by remember { mutableStateOf("") }
     var repositoryBranch by remember { mutableStateOf("main") }
     var githubToken by remember { mutableStateOf("") }
-    var repositoryZip by remember { mutableStateOf<File?>(null) } }
+    var repositoryZip by remember { mutableStateOf<File?>(null) }
     var status by remember { mutableStateOf("Local builder ready") }
     var details by remember { mutableStateOf("Install the build tools once, then compile Android projects directly on this phone.") }
     var busy by remember { mutableStateOf(false) }
@@ -220,7 +220,7 @@ private fun BuilderScreen() {
                                 details = "Downloading selected branch source…"
                                 try {
                                     repositoryZip = client.downloadRepositoryZip(repositoryUrl, repositoryBranch, githubToken) { line ->
-                                        handler.post { details = line }
+                                        handler.post { details = line; liveLog = (liveLog + line + "\n").takeLast(5000) }
                                     }
                                     selectedFile = null
                                     selectedName = repositoryUrl.substringAfterLast('/').ifBlank { "github-project" } + "-" + repositoryBranch + ".zip"
@@ -232,7 +232,7 @@ private fun BuilderScreen() {
                                 } finally { busy = false }
                             }
                         },
-                        enabled = !busy && setupReady && repositoryUrl.isNotBlank(),
+                        enabled = !busy && repositoryUrl.isNotBlank(),
                         modifier = Modifier.fillMaxWidth().height(48.dp),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink)
