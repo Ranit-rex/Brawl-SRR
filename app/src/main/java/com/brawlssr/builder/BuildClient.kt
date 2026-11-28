@@ -221,8 +221,13 @@ class BuildClient(private val context: Context) {
                 }
                 userGradleProperties.writeText(
                     (retainedGradleProperties + listOf("org.gradle.jvmargs=$gradleJvmArgs", "org.gradle.daemon=false"))
-                        .joinToString("\\n", postfix = "\\n")
+                        .joinToString("\n", postfix = "\n")
                 )
+                val writtenGradleProperties = userGradleProperties.readLines()
+                check(writtenGradleProperties.any { it.startsWith("org.gradle.jvmargs=") } &&
+                    writtenGradleProperties.any { it.trim() == "org.gradle.daemon=false" }) {
+                    "Gradle JVM settings were not written as separate properties."
+                }
                 val gradleArgs = listOf(
                     "--no-daemon",
                     "--stacktrace",
