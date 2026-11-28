@@ -3,6 +3,8 @@ package com.brawlssr.builder
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -23,10 +25,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -55,62 +55,36 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun BuilderScreen() {
     val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("builder_engine_history", 0) }
-    var apiKey by remember { mutableStateOf(prefs.getString("engine_key", "").orEmpty()) }
+    val prefs = remember { context.getSharedPreferences("local_build_history", 0) }
+    val client = remember { BuildClient(context) }
+    val handler = remember { Handler(Looper.getMainLooper()) }
     var selectedFile by remember { mutableStateOf<Uri?>(null) }
     var selectedName by remember { mutableStateOf("") }
-    var status by remember { mutableStateOf("Ready to build") }
-    var details by remember { mutableStateOf("Select an Android project ZIP. Builds run on the Brawl SSR engine.") }
+    var status by remember { mutableStateOf("Local builder ready") }
+    var details by remember { mutableStateOf("Install the build tools once, then compile Android projects directly on this phone.") }
     var busy by remember { mutableStateOf(false) }
+    var setupReady by remember { mutableStateOf(client.toolchainReady()) }
     var selectedTab by remember { mutableStateOf("Build") }
     var history by remember { mutableStateOf(loadHistory(prefs.getString("runs", "[]").orEmpty())) }
     var logsText by remember { mutableStateOf<String?>(null) }
     var logTitle by remember { mutableStateOf("Build logs") }
     var downloadingId by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
+    var liveLog by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             selectedFile = uri
-            selectedName = uri.lastPathSegment?.substringAfterLast('/') ?: "android-project.zip"
+            selectedName = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':') ?: "android-project.zip"
             status = "Project selected"
             details = selectedName
         }
     }
 
-    fun saveRuns(runs: List<BuildRun>) {
-        history = (history + runs).distinctBy { it.id }.sortedByDescending { it.createdAt }.take(200)
+    fun saveRun(run: BuildRun) {
+        history = (listOf(run) + history).distinctBy { it.id }.sortedByDescending { it.createdAt }.take(200)
         prefs.edit().putString("runs", encodeHistory(history)).apply()
-    }
-    fun refreshRuns() {
-        if (apiKey.isBlank()) return
-        scope.launch {
-            try {
-                val latest = BuildClient(context, apiKey).listRuns()
-                saveRuns(latest)
-                latest.firstOrNull { it.status == "queued" || it.status == "in_progress" }?.let {
-                    status = if (it.status == "queued") "Build queued" else "Building APK"
-                    details = "Build #${it.number} • ${it.title}"
-                }
-            } catch (e: Exception) { message = e.message ?: "Could not sync build history." }
-        }
-    }
-
-    LaunchedEffect(apiKey) {
-        if (apiKey.isNotBlank()) {
-            while (true) {
-                try {
-                    val latest = BuildClient(context, apiKey).listRuns()
-                    saveRuns(latest)
-                    val active = latest.firstOrNull { it.status == "queued" || it.status == "in_progress" }
-                    if (active != null) {
-                        status = if (active.status == "queued") "Build queued" else "Building APK"
-                        details = "Build #${active.number} • ${active.title}"
-                    }
-                } catch (_: Exception) { }
-                delay(5000)
-            }
-        }
     }
 
     Surface(Modifier.fillMaxSize(), color = Ink) {
@@ -127,7 +101,7 @@ private fun BuilderScreen() {
                 }
                 Spacer(Modifier.weight(1f))
                 Surface(color = Color(0xFF263322), shape = RoundedCornerShape(50)) {
-                    Text("OWN BUILD ENGINE", Modifier.padding(horizontal = 11.dp, vertical = 7.dp), color = Accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    Text("ON-DEVICE", Modifier.padding(horizontal = 11.dp, vertical = 7.dp), color = Accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -147,11 +121,63 @@ private fun BuilderScreen() {
 
             if (selectedTab == "Build") {
                 Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Text("Build your APK.", color = Color.White, fontSize = 29.sp, lineHeight = 34.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Upload your project once. Queue, logs, APKs and history are managed by Brawl SSR.", color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
+                    Text("Build on your phone.", color = Color.White, fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Gradle compilation runs locally on this Android device. No cloud builder, GitHub Actions or remote APK artifacts.", color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
                 }
 
-                SectionCard("01  ANDROID PROJECT", "Choose a ZIP containing your Gradle project, including gradlew and gradle/wrapper.") {
+                SectionCard("01  LOCAL BUILD TOOLS", if (setupReady) "JDK 17, Android SDK API 35 and ARM64 build-tools are installed in this app's private storage." else "One-time setup downloads the Android ARM64 toolchain (approximately 300 MB). Builds and APKs remain on this phone.") {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(if (setupReady) Icons.Default.CheckCircle else Icons.Default.Download, null, tint = if (setupReady) Accent else Color(0xFFFFC66D))
+                        Text(if (setupReady) "Toolchain installed" else "Toolchain not installed", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    }
+                    if (!setupReady) {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    busy = true
+                                    status = "Installing local build tools"
+                                    details = "Downloading JDK, Android SDK and ARM64 build tools…"
+                                    liveLog = ""
+                                    try {
+                                        client.installToolchain { line ->
+                                            handler.post {
+                                                status = "Setting up local toolchain"
+                                                liveLog = (liveLog + line + "\n").takeLast(5000)
+                                                details = line
+                                            }
+                                        }
+                                        setupReady = client.toolchainReady()
+                                        status = if (setupReady) "Local build engine ready" else "Toolchain setup incomplete"
+                                        details = if (setupReady) "This phone is ready to compile Android projects." else "Setup did not complete. Open setup logs for details."
+                                    } catch (e: Exception) {
+                                        status = "Toolchain setup failed"
+                                        details = e.message ?: "Could not install local build tools."
+                                    } finally { busy = false }
+                                }
+                            },
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth().height(50.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink)
+                        ) {
+                            if (busy) CircularProgressIndicator(Modifier.size(17.dp), color = Ink, strokeWidth = 2.dp)
+                            else Icon(Icons.Default.InstallMobile, null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (busy) "Installing tools…" else "Install Build Tools", fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        OutlinedButton(onClick = { selectedTab = "Build" }, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Default.Verified, null, tint = Accent)
+                            Spacer(Modifier.width(7.dp))
+                            Text("Ready for local builds", color = Accent)
+                        }
+                    }
+                    if (liveLog.isNotBlank()) {
+                        Text(liveLog.takeLast(1600), color = Muted, fontSize = 10.sp, lineHeight = 14.sp, maxLines = 8)
+                    }
+                }
+
+                SectionCard("02  ANDROID PROJECT", "Choose a ZIP containing your Gradle project, including gradlew and gradle/wrapper.") {
                     OutlinedButton(onClick = { picker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) }, modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(12.dp)) {
                         Icon(Icons.Default.FolderOpen, null, tint = Accent)
                         Spacer(Modifier.width(8.dp))
@@ -160,67 +186,69 @@ private fun BuilderScreen() {
                     if (selectedFile != null) Text(selectedName, color = Accent, fontSize = 12.sp)
                 }
 
-                SectionCard("02  PRIVATE ENGINE ACCESS", "Enter the private key configured on your Brawl SSR Build Engine.") {
-                    OutlinedTextField(apiKey, {
-                        apiKey = it
-                        prefs.edit().putString("engine_key", it).apply()
-                    }, Modifier.fillMaxWidth(), label = { Text("Build Engine key") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), colors = fieldColors())
-                    Text("Stored locally on this device. No GitHub token or repository connection is used.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
-                }
-
                 Button(
                     onClick = {
                         val uri = selectedFile ?: return@Button
                         scope.launch {
                             busy = true
-                            status = "Uploading project"
-                            details = "Sending ZIP to your private build engine…"
+                            status = "Building locally on this phone"
+                            details = "Extracting source and running Gradle assembleDebug…"
+                            liveLog = ""
                             try {
-                                val run = BuildClient(context, apiKey).start(uri, selectedName.ifBlank { "android-project.zip" })
-                                saveRuns(listOf(run))
-                                status = "Build queued"
-                                details = "Build #${run.number} accepted. Follow it in History."
+                                val run = client.start(uri, selectedName.ifBlank { "android-project.zip" }, history.size + 1) { line ->
+                                    handler.post {
+                                        liveLog = (liveLog + line + "\n").takeLast(7000)
+                                        details = line.take(180)
+                                    }
+                                }
+                                saveRun(run)
+                                status = if (run.conclusion == "success") "Build successful" else "Build failed"
+                                details = if (run.conclusion == "success") "APK compiled on this phone. Open History to save it to Downloads." else "Compilation failed. Open History → Logs to inspect the error."
                                 selectedTab = "History"
                             } catch (e: Exception) {
-                                status = "Could not start build"
-                                details = e.message ?: "Upload failed."
+                                status = "Build failed"
+                                details = e.message ?: "Local build failed."
                             } finally { busy = false }
                         }
                     },
-                    enabled = !busy && selectedFile != null && apiKey.isNotBlank(),
+                    enabled = !busy && setupReady && selectedFile != null,
                     modifier = Modifier.fillMaxWidth().height(54.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink)
                 ) {
                     if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Ink) else Icon(Icons.Default.RocketLaunch, null)
                     Spacer(Modifier.width(9.dp))
-                    Text(if (busy) "Uploading…" else "Build APK", fontWeight = FontWeight.Bold)
+                    Text(if (busy) "Working on device…" else "Build APK on this phone", fontWeight = FontWeight.Bold)
                 }
 
-                SectionCard("LIVE BUILD STATUS", status) {
+                SectionCard("LOCAL BUILD STATUS", status) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                        if (busy || history.any { it.status == "queued" || it.status == "in_progress" }) CircularProgressIndicator(Modifier.size(17.dp), color = Accent, strokeWidth = 2.dp)
+                        if (busy) CircularProgressIndicator(Modifier.size(17.dp), color = Accent, strokeWidth = 2.dp)
                         else Icon(Icons.Default.Info, null, tint = Accent)
                         Text(details, color = Color.White, fontSize = 12.sp, lineHeight = 18.sp)
                     }
-                    TextButton(onClick = { refreshRuns(); selectedTab = "History" }) {
-                        Icon(Icons.Default.Refresh, null, tint = Accent, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("Refresh builds", color = Accent)
+                    if (liveLog.isNotBlank()) {
+                        TextButton(onClick = { logTitle = "Live build output"; logsText = liveLog }) {
+                            Icon(Icons.Default.Terminal, null, tint = Accent, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("View live output", color = Accent)
+                        }
                     }
                 }
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Build history", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.SemiBold)
-                        Text("Engine jobs, live logs and APK downloads.", color = Muted, fontSize = 12.sp)
+                        Text("Local build logs and APKs stored on this phone.", color = Muted, fontSize = 12.sp)
                     }
-                    IconButton(onClick = { refreshRuns() }) { Icon(Icons.Default.Refresh, null, tint = Accent) }
+                    IconButton(onClick = { history = loadHistory(prefs.getString("runs", "[]").orEmpty()) }) {
+                        Icon(Icons.Default.Refresh, null, tint = Accent)
+                    }
                 }
                 if (history.isEmpty()) {
-                    SectionCard("NO BUILDS YET", "Your engine build jobs will appear here.") {
+                    SectionCard("NO BUILDS YET", "Your phone's local build history will appear here.") {
                         Icon(Icons.Default.Inventory2, null, tint = Accent, modifier = Modifier.size(30.dp))
-                        Text("Choose a project ZIP to start your first build.", color = Muted, fontSize = 12.sp)
+                        Text("Install tools, select a project ZIP and start your first local build.", color = Muted, fontSize = 12.sp)
                     }
                 } else {
                     history.forEach { run ->
@@ -230,22 +258,21 @@ private fun BuilderScreen() {
                             onLogs = {
                                 scope.launch {
                                     logTitle = "Build #${run.number} logs"
-                                    logsText = "Loading logs…"
-                                    try { logsText = BuildClient(context, apiKey).logs(run.id) }
-                                    catch (e: Exception) { logsText = e.message ?: "Could not load logs." }
+                                    logsText = try { client.logs(run.id) } catch (e: Exception) { e.message ?: "Could not load logs." }
                                 }
                             },
                             onDownload = {
                                 scope.launch {
                                     downloadingId = run.id
                                     try {
-                                        val apk = BuildClient(context, apiKey).downloadApk(run.id)
-                                        message = "Saved to Downloads/Brawl SSR: ${apk.displayName}"
-                                        val intent = Intent(Intent.ACTION_VIEW).setDataAndType(apk.uri, "application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        val apk = client.downloadApk(run.id)
+                                        message = "APK saved to Downloads/Brawl SSR: ${apk.displayName}"
                                         if (android.os.Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
                                             context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")))
-                                            message = "Allow install unknown apps, then download the APK again."
-                                        } else context.startActivity(intent)
+                                            message = "Allow install unknown apps, then tap Download APK again."
+                                        } else {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(apk.uri, "application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                                        }
                                     } catch (e: Exception) { message = e.message ?: "APK download failed." }
                                     finally { downloadingId = null }
                                 }
@@ -254,7 +281,7 @@ private fun BuilderScreen() {
                     }
                 }
             }
-            Text("APK files are saved in Downloads/Brawl SSR. Build history is cached on this phone; engine history stays on its persistent disk.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
+            Text("Compilation runs on this phone. Build logs, history and APK files are stored locally; APK downloads go to Downloads/Brawl SSR.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
         }
     }
 
@@ -266,7 +293,7 @@ private fun BuilderScreen() {
     }
     message?.let { msg ->
         AlertDialog(onDismissRequest = { message = null }, containerColor = Panel,
-            title = { Text("Build manager", color = Color.White) }, text = { Text(msg, color = Muted) },
+            title = { Text("Brawl SSR Builder", color = Color.White) }, text = { Text(msg, color = Muted) },
             confirmButton = { TextButton(onClick = { message = null }) { Text("OK", color = Accent) } })
     }
 }
@@ -275,14 +302,8 @@ private fun BuilderScreen() {
 private fun BuildHistoryCard(run: BuildRun, downloading: Boolean, onLogs: () -> Unit, onDownload: () -> Unit) {
     val done = run.status == "completed"
     val success = run.conclusion == "success"
-    val state = when {
-        run.status == "queued" -> "QUEUED"
-        run.status == "in_progress" -> "BUILDING"
-        success -> "SUCCESS"
-        done -> (run.conclusion ?: "FAILED").uppercase()
-        else -> run.status.uppercase()
-    }
-    val stateColor = if (success) Accent else if (done) Color(0xFFFF8585) else Color(0xFFFFC66D)
+    val state = if (success) "SUCCESS" else if (done) "FAILED" else run.status.uppercase()
+    val stateColor = if (success) Accent else Color(0xFFFF8585)
     Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(17.dp)).padding(15.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -298,7 +319,6 @@ private fun BuildHistoryCard(run: BuildRun, downloading: Boolean, onLogs: () -> 
             Spacer(Modifier.width(6.dp))
             Text(formatDate(run.createdAt), color = Muted, fontSize = 10.sp)
         }
-        if (run.status == "in_progress" || run.status == "queued") LinearProgressIndicator(Modifier.fillMaxWidth(), color = Accent, trackColor = Color(0xFF353840))
         Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
             OutlinedButton(onClick = onLogs, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)) {
                 Icon(Icons.Default.Terminal, null, modifier = Modifier.size(14.dp), tint = Accent)
@@ -310,7 +330,7 @@ private fun BuildHistoryCard(run: BuildRun, downloading: Boolean, onLogs: () -> 
                 colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink, disabledContainerColor = Color(0xFF34373E), disabledContentColor = Muted)) {
                 if (downloading) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = Ink) else Icon(Icons.Default.Download, null, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(5.dp))
-                Text(if (downloading) "Downloading" else "Download APK", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text(if (downloading) "Saving…" else "Download APK", fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -325,19 +345,9 @@ private fun SectionCard(title: String, subtitle: String, content: @Composable Co
     }
 }
 
-@Composable
-private fun fieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedTextColor = Color.White, unfocusedTextColor = Color.White,
-    focusedBorderColor = Accent, unfocusedBorderColor = Color(0xFF3A3D45),
-    focusedLabelColor = Accent, unfocusedLabelColor = Muted,
-    cursorColor = Accent, focusedContainerColor = Color(0xFF14161A),
-    unfocusedContainerColor = Color(0xFF14161A)
-)
-
 private fun formatDate(value: String): String = try {
     val input = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
-    val date = input.parse(value.substringBefore('.').removeSuffix("Z"))
-    SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()).format(date ?: Date())
+    SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()).format(input.parse(value.substringBefore('.').removeSuffix("Z")) ?: Date())
 } catch (_: Exception) { value.take(10) }
 
 private fun loadHistory(raw: String): List<BuildRun> = try {
