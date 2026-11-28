@@ -202,7 +202,7 @@ class BuildClient(private val context: Context) {
                         environment()["GRADLE_USER_HOME"] = File(root, "gradle-cache").absolutePath
                         environment()["HOME"] = context.filesDir.absolutePath
                         environment()["PATH"] = envPath
-                                environment()["JAVA_TOOL_OPTIONS"] = "-XX:-UseCompressedOops -Xint -Dcom.android.sdklib.toolsdir=${toolsHome.absolutePath}"
+                                environment()["JAVA_TOOL_OPTIONS"] = "-XX:-UseCompressedOops -Xint"
                         environment()["LD_LIBRARY_PATH"] = (jdkLibraryPaths +
                             System.getenv("LD_LIBRARY_PATH").orEmpty().split(File.pathSeparator))
                             .filter { it.isNotBlank() }.distinct().joinToString(File.pathSeparator)
@@ -475,7 +475,7 @@ class ToolchainManager(private val context: Context) {
                 environment()["ANDROID_HOME"] = sdk.absolutePath
                 environment()["ANDROID_SDK_ROOT"] = sdk.absolutePath
                 environment()["PATH"] = File(javaHome, "bin").absolutePath + File.pathSeparator + System.getenv("PATH").orEmpty()
-                environment()["JAVA_TOOL_OPTIONS"] = "-XX:-UseCompressedOops -Xint"
+                environment()["JAVA_TOOL_OPTIONS"] = "-XX:-UseCompressedOops -Xint -Dcom.android.sdklib.toolsdir=${toolsHome.absolutePath}"
                 environment()["LD_LIBRARY_PATH"] = (jdkLibraryPaths +
                     System.getenv("LD_LIBRARY_PATH").orEmpty().split(File.pathSeparator))
                     .filter { it.isNotBlank() }.distinct().joinToString(File.pathSeparator)
