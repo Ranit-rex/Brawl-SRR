@@ -55,7 +55,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun BuilderScreen() {
     val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("builder_history", 0) }
+    val prefs = remember { context.getSharedPreferences("builder_engine_history", 0) }
     var apiKey by remember { mutableStateOf(prefs.getString("engine_key", "").orEmpty()) }
     var selectedFile by remember { mutableStateOf<Uri?>(null) }
     var selectedName by remember { mutableStateOf("") }
