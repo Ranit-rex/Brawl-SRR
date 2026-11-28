@@ -33,6 +33,7 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.io.File
 
 private val Ink = Color(0xFF101114)
 private val Panel = Color(0xFF1B1D22)
@@ -60,6 +61,10 @@ private fun BuilderScreen() {
     val handler = remember { Handler(Looper.getMainLooper()) }
     var selectedFile by remember { mutableStateOf<Uri?>(null) }
     var selectedName by remember { mutableStateOf("") }
+    var repositoryUrl by remember { mutableStateOf("") }
+    var repositoryBranch by remember { mutableStateOf("main") }
+    var githubToken by remember { mutableStateOf("") }
+    var repositoryZip by remember { mutableStateOf<File?>(null) } }
     var status by remember { mutableStateOf("Local builder ready") }
     var details by remember { mutableStateOf("Install the build tools once, then compile Android projects directly on this phone.") }
     var busy by remember { mutableStateOf(false) }
@@ -76,6 +81,7 @@ private fun BuilderScreen() {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             selectedFile = uri
+            repositoryZip = null
             selectedName = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':') ?: "android-project.zip"
             status = "Project selected"
             details = selectedName
@@ -177,7 +183,69 @@ private fun BuilderScreen() {
                     }
                 }
 
-                SectionCard("02  ANDROID PROJECT", "Choose a ZIP containing your Gradle project, including gradlew and gradle/wrapper.") {
+                SectionCard("02  CONNECT GITHUB REPOSITORY", "Paste a repository URL and branch. The source ZIP is downloaded to this phone; Gradle compilation stays on-device.") {
+                    OutlinedTextField(
+                        value = repositoryUrl,
+                        onValueChange = { repositoryUrl = it; repositoryZip = null },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("GitHub repository URL") },
+                        placeholder = { Text("https://github.com/owner/repo") },
+                        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = Accent, unfocusedBorderColor = Muted, focusedLabelColor = Accent, unfocusedLabelColor = Muted)
+                    )
+                    OutlinedTextField(
+                        value = repositoryBranch,
+                        onValueChange = { repositoryBranch = it; repositoryZip = null },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Branch") },
+                        placeholder = { Text("main") },
+                        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = Accent, unfocusedBorderColor = Muted, focusedLabelColor = Accent, unfocusedLabelColor = Muted)
+                    )
+                    OutlinedTextField(
+                        value = githubToken,
+                        onValueChange = { githubToken = it; repositoryZip = null },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("GitHub token (private repos only)") },
+                        placeholder = { Text("Optional for public repositories") },
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = Accent, unfocusedBorderColor = Muted, focusedLabelColor = Accent, unfocusedLabelColor = Muted)
+                    )
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                busy = true
+                                status = "Connecting to GitHub"
+                                details = "Downloading selected branch source…"
+                                try {
+                                    repositoryZip = client.downloadRepositoryZip(repositoryUrl, repositoryBranch, githubToken) { line ->
+                                        handler.post { details = line }
+                                    }
+                                    selectedFile = null
+                                    selectedName = repositoryUrl.substringAfterLast('/').ifBlank { "github-project" } + "-" + repositoryBranch + ".zip"
+                                    status = "GitHub repository connected"
+                                    details = "Source downloaded. Next tap Build APK on this phone."
+                                } catch (e: Exception) {
+                                    status = "GitHub connection failed"
+                                    details = e.message ?: "Could not download repository."
+                                } finally { busy = false }
+                            }
+                        },
+                        enabled = !busy && setupReady && repositoryUrl.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink)
+                    ) {
+                        if (busy) CircularProgressIndicator(Modifier.size(16.dp), color = Ink, strokeWidth = 2.dp)
+                        else Icon(Icons.Default.Link, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (busy) "Connecting…" else "Connect GitHub Repository", fontWeight = FontWeight.Bold)
+                    }
+                    if (repositoryZip != null) Text("Connected: $selectedName", color = Accent, fontSize = 12.sp)
+                }
+
+                SectionCard("03  OR SELECT PROJECT ZIP", "Choose a ZIP containing your Gradle project, including gradlew and gradle/wrapper.") {
                     OutlinedButton(onClick = { picker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) }, modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(12.dp)) {
                         Icon(Icons.Default.FolderOpen, null, tint = Accent)
                         Spacer(Modifier.width(8.dp))
@@ -188,18 +256,22 @@ private fun BuilderScreen() {
 
                 Button(
                     onClick = {
-                        val uri = selectedFile ?: return@Button
+                        val uri = selectedFile
+                        val sourceZip = repositoryZip
+                        if (uri == null && sourceZip == null) return@Button
                         scope.launch {
                             busy = true
                             status = "Building locally on this phone"
                             details = "Extracting source and running Gradle assembleDebug…"
                             liveLog = ""
                             try {
-                                val run = client.start(uri, selectedName.ifBlank { "android-project.zip" }, history.size + 1) { line ->
+                                val run = if (sourceZip != null) client.start(sourceZip, selectedName.ifBlank { "github-project.zip" }, history.size + 1) { line ->
                                     handler.post {
                                         liveLog = (liveLog + line + "\n").takeLast(7000)
                                         details = line.take(180)
                                     }
+                                } else client.start(uri!!, selectedName.ifBlank { "android-project.zip" }, history.size + 1) { line ->
+                                    handler.post { liveLog = (liveLog + line + "\\n").takeLast(7000); details = line.take(180) }
                                 }
                                 saveRun(run)
                                 status = if (run.conclusion == "success") "Build successful" else "Build failed"
@@ -211,7 +283,7 @@ private fun BuilderScreen() {
                             } finally { busy = false }
                         }
                     },
-                    enabled = !busy && setupReady && selectedFile != null,
+                    enabled = !busy && setupReady && (selectedFile != null || repositoryZip != null),
                     modifier = Modifier.fillMaxWidth().height(54.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink)
@@ -281,7 +353,7 @@ private fun BuilderScreen() {
                     }
                 }
             }
-            Text("Compilation runs on this phone. Build logs, history and APK files are stored locally; APK downloads go to Downloads/Brawl SSR.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
+            Text("Connect a public or private GitHub repo (private repos need a token), or pick a ZIP. Source, build logs, history and APKs are handled on this phone; APK downloads go to Downloads/Brawl SSR.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
         }
     }
 
