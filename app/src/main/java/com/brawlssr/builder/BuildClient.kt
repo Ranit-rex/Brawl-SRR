@@ -294,38 +294,70 @@ class ToolchainManager(private val context: Context) {
         val marker = File(base, ".ready")
         if (isInstalled()) { marker.writeText("ready"); progress("Local toolchain already installed."); return@withContext }
         progress("Preparing local Android build tools (about 300 MB download)…")
-        val jdkArchive = File(base, "jdk17.tar.gz")
-        download("https://github.com/MobileStudio-AndroidIDE/MobileStudio_AndroidIDE/releases/download/MobileStudio-JDK17-Android-ARM64/jdk17-android-arm64-complete.tar.gz",
-            jdkArchive, "OpenJDK 17 for Android ARM64", progress,
-            "8190a45776f4adbf15c266bd1a8af6a881339b8cc2a9e782f4e72c79390aa4df")
-        extract(jdkArchive, jdk, "gzip")
-        jdkArchive.delete()
-        if (findNamed(jdk, "java") == null) error("JDK archive did not contain bin/java.")
+        if (findNamed(jdk, "java") == null) {
+            val jdkArchive = File(base, "jdk17.tar.gz")
+            download("https://github.com/MobileStudio-AndroidIDE/MobileStudio_AndroidIDE/releases/download/MobileStudio-JDK17-Android-ARM64/jdk17-android-arm64-complete.tar.gz",
+                jdkArchive, "OpenJDK 17 for Android ARM64", progress,
+                "8190a45776f4adbf15c266bd1a8af6a881339b8cc2a9e782f4e72c79390aa4df")
+            extract(jdkArchive, jdk, "gzip")
+            jdkArchive.delete()
+            if (findNamed(jdk, "java") == null) error("JDK archive did not contain bin/java.")
+        } else {
+            progress("Already installed: OpenJDK 17 for Android ARM64")
+        }
 
-        val sdkArchive = File(base, "android-sdk.tar.xz")
-        download("https://github.com/AndroidIDEOfficial/androidide-tools/releases/download/sdk/android-sdk.tar.xz",
-            sdkArchive, "Android SDK base", progress)
-        extract(sdkArchive, base, "xz")
-        sdkArchive.delete()
         if (!sdk.exists()) {
-            sdk.mkdirs()
-            base.listFiles()?.filter { it != sdk && it != jdk && it.name != ".ready" }?.forEach { item ->
-                item.renameTo(File(sdk, item.name))
+            val sdkArchive = File(base, "android-sdk.tar.xz")
+            download("https://github.com/AndroidIDEOfficial/androidide-tools/releases/download/sdk/android-sdk.tar.xz",
+                sdkArchive, "Android SDK base", progress)
+            extract(sdkArchive, base, "xz")
+            sdkArchive.delete()
+            if (!sdk.exists()) {
+                sdk.mkdirs()
+                base.listFiles()?.filter { it != sdk && it != jdk && it.name != ".ready" }?.forEach { item ->
+                    item.renameTo(File(sdk, item.name))
+                }
             }
+        } else {
+            progress("Already installed: Android SDK base")
+        }
+
+        if (!File(sdk, "build-tools/34.0.4/aapt2").exists()) {
+            val buildToolsArchive = File(base, "build-tools-34.0.4-aarch64.tar.xz")
+            download("https://github.com/AndroidIDEOfficial/androidide-tools/releases/download/v34.0.4/build-tools-34.0.4-aarch64.tar.xz",
+                buildToolsArchive, "Android ARM64 build-tools", progress)
+            extract(buildToolsArchive, sdk, "xz")
+            buildToolsArchive.delete()
+        } else {
+            progress("Already installed: Android ARM64 build-tools 34.0.4")
+        }
+
+        if (!File(sdk, "platform-tools/adb").exists()) {
+            val platformToolsArchive = File(base, "platform-tools-34.0.4-aarch64.tar.xz")
+            download("https://github.com/AndroidIDEOfficial/androidide-tools/releases/download/v34.0.4/platform-tools-34.0.4-aarch64.tar.xz",
+                platformToolsArchive, "Android platform-tools", progress)
+            extract(platformToolsArchive, sdk, "xz")
+            platformToolsArchive.delete()
+        } else {
+            progress("Already installed: Android platform-tools")
         }
 
         // Install Android API 35 directly from Google's official platform archive.
         // This avoids launching sdkmanager through Android's dynamic linker, which
         // incorrectly forwards JVM classpath flags to SdkManagerCli on some devices.
-        val platformArchive = File(base, "platform-35_r02.zip")
-        download(
-            "https://dl.google.com/android/repository/platform-35_r02.zip",
-            platformArchive,
-            "Android SDK Platform 35",
-            progress
-        )
-        extractZip(platformArchive, sdk)
-        platformArchive.delete()
+        if (!File(sdk, "platforms/android-35/android.jar").exists()) {
+            val platformArchive = File(base, "platform-35_r02.zip")
+            download(
+                "https://dl.google.com/android/repository/platform-35_r02.zip",
+                platformArchive,
+                "Android SDK Platform 35",
+                progress
+            )
+            extractZip(platformArchive, sdk)
+            platformArchive.delete()
+        } else {
+            progress("Already installed: Android SDK Platform 35")
+        }
         if (!isInstalled()) error("Toolchain setup finished, but Android API 35 or ARM64 build-tools are missing.")
         marker.writeText("ready")
         progress("LOCAL BUILD ENGINE READY — builds now compile on this phone.")
