@@ -1,20 +1,5 @@
 package com.brawlssr.builder
 
-private fun safeWalkFiles(root: File, maxDepth: Int): Sequence<File> = sequence {
-    if (!root.exists() || !root.isDirectory) return@sequence
-    val pending = java.util.ArrayDeque<Pair<File, Int>>()
-    pending.add(root to 0)
-    while (pending.isNotEmpty()) {
-        val (current, depth) = pending.removeFirst()
-        yield(current)
-        if (!current.isDirectory || depth >= maxDepth) continue
-        val children = try { current.listFiles() } catch (_: SecurityException) { null } ?: continue
-        for (child in children) {
-            if (try { Files.isSymbolicLink(child.toPath()) } catch (_: Exception) { false }) continue
-            pending.add(child to depth + 1)
-        }
-    }
-}
 
 import android.content.ContentValues
 import android.content.Context
@@ -44,6 +29,23 @@ import java.util.Locale
 import java.util.UUID
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+
+private fun safeWalkFiles(root: File, maxDepth: Int): Sequence<File> = sequence {
+    if (!root.exists() || !root.isDirectory) return@sequence
+    val pending = java.util.ArrayDeque<Pair<File, Int>>()
+    pending.add(root to 0)
+    while (pending.isNotEmpty()) {
+        val (current, depth) = pending.removeFirst()
+        yield(current)
+        if (!current.isDirectory || depth >= maxDepth) continue
+        val children = try { current.listFiles() } catch (_: SecurityException) { null } ?: continue
+        for (child in children) {
+            if (try { Files.isSymbolicLink(child.toPath()) } catch (_: Exception) { false }) continue
+            pending.add(child to depth + 1)
+        }
+    }
+}
+
 
 data class BuildRun(
     val id: String,
