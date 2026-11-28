@@ -283,14 +283,14 @@ class BuildClient(private val context: Context) {
     private fun ensureGradleDistribution(projectDir: File, progress: (String) -> Unit): File {
         val wrapperProperties = File(projectDir, "gradle/wrapper/gradle-wrapper.properties")
         val propertiesText = wrapperProperties.takeIf { it.isFile }?.readText().orEmpty()
-        val wrapperVersion = Regex("""gradle-([0-9]+(?:\\.[0-9]+){1,2})-(?:bin|all)\\.zip""")
+        val wrapperVersion = Regex("""gradle-([0-9]+(?:\.[0-9]+){1,2})-(?:bin|all)\.zip""")
             .find(propertiesText)?.groupValues?.get(1)
         val projectText = safeWalkFiles(projectDir, 5)
             .filter { it.isFile && (it.name.endsWith(".gradle") || it.name.endsWith(".gradle.kts") || it.name == "libs.versions.toml") }
             .take(80).joinToString("\\n") { runCatching { it.readText().take(200_000) }.getOrDefault("") }
-        val agp = Regex("""(?:com\\.android\\.tools\\.build:gradle:|com\\.android\\.(?:application|library)["']?\\s*(?:version\\s*)?["'])([0-9]+\\.[0-9]+)""")
+        val agp = Regex("""(?:com\.android\.tools\.build:gradle:|com\.android\.(?:application|library)["']?\s*(?:version\s*)?["'])([0-9]+\.[0-9]+)""")
             .find(projectText)?.groupValues?.get(1)
-            ?: Regex("""(?m)^\\s*agp\\s*=\\s*["']([0-9]+\\.[0-9]+)""").find(projectText)?.groupValues?.get(1)
+            ?: Regex("""(?m)^\s*agp\s*=\s*["']([0-9]+\.[0-9]+)""").find(projectText)?.groupValues?.get(1)
         val inferred = when (agp) {
             "8.8" -> "8.10.2"
             "8.9", "8.10" -> "8.11.1"
