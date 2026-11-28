@@ -161,7 +161,7 @@ private fun BuilderScreen() {
                             colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink)
                         ) {
                             if (busy) CircularProgressIndicator(Modifier.size(17.dp), color = Ink, strokeWidth = 2.dp)
-                            else Icon(Icons.Default.InstallMobile, null)
+                            else Icon(Icons.Default.Download, null)
                             Spacer(Modifier.width(8.dp))
                             Text(if (busy) "Installing tools…" else "Install Build Tools", fontWeight = FontWeight.Bold)
                         }
