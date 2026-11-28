@@ -18,6 +18,7 @@ import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.InputStream
 import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.Paths
@@ -63,7 +64,44 @@ class BuildClient(private val context: Context) {
     suspend fun installToolchain(progress: (String) -> Unit) =
         ToolchainManager(context).install(progress)
 
+    suspend fun downloadRepositoryZip(repository: String, branch: String, token: String = "", progress: (String) -> Unit = {}): File =
+        withContext(Dispatchers.IO) {
+            val clean = repository.trim().removePrefix("https://github.com/").removePrefix("http://github.com/").trimEnd('/')
+            val parts = clean.split("/")
+            if (parts.size != 2 || parts.any { it.isBlank() }) error("Enter a GitHub URL like https://github.com/owner/repository")
+            val owner = parts[0]
+            val repoName = parts[1].removeSuffix(".git")
+            val ref = branch.trim().ifBlank { "main" }
+            val url = "https://api.github.com/repos/$owner/$repoName/zipball/${java.net.URLEncoder.encode(ref, "UTF-8")}"
+            progress("Connecting to GitHub repository $owner/$repoName…")
+            val request = Request.Builder().url(url).header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .apply { if (token.isNotBlank()) header("Authorization", "Bearer ${token.trim()}") }.build()
+            http.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    val reason = when (response.code) {
+                        401, 403 -> "GitHub access denied. Check the token or repository permissions."
+                        404 -> "Repository or branch not found. For private repositories, add a GitHub token."
+                        else -> "GitHub download failed: HTTP ${response.code}"
+                    }
+                    error(reason)
+                }
+                val body = response.body ?: error("GitHub returned an empty source archive.")
+                val zip = File(root, "github-source-${System.currentTimeMillis()}.zip")
+                body.byteStream().use { input -> FileOutputStream(zip).use { output -> input.copyTo(output) } }
+                if (zip.length() < 100) { zip.delete(); error("Downloaded repository archive is empty.") }
+                progress("Repository source downloaded to this phone.")
+                zip
+            }
+        }
+
     suspend fun start(uri: Uri, filename: String, number: Int, onLog: (String) -> Unit): BuildRun =
+        startWithInput({ context.contentResolver.openInputStream(uri) }, filename, number, onLog)
+
+    suspend fun start(file: File, filename: String, number: Int, onLog: (String) -> Unit): BuildRun =
+        startWithInput({ file.inputStream() }, filename, number, onLog)
+
+    private suspend fun startWithInput(openInput: () -> InputStream?, filename: String, number: Int, onLog: (String) -> Unit): BuildRun =
         withContext(Dispatchers.IO) {
             val id = UUID.randomUUID().toString()
             val wakeLock = (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
@@ -86,7 +124,7 @@ class BuildClient(private val context: Context) {
                 projectDir.mkdirs()
                 log("BRAWL SSR — ON-DEVICE BUILD")
                 log("Extracting project ZIP on this phone…")
-                context.contentResolver.openInputStream(uri)?.use { input ->
+                openInput()?.use { input ->
                     java.util.zip.ZipInputStream(BufferedInputStream(input)).use { zip ->
                         while (true) {
                             val entry = zip.nextEntry ?: break
