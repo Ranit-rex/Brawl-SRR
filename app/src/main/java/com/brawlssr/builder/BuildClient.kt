@@ -176,6 +176,12 @@ class BuildClient(private val context: Context) {
                     System.getenv("PATH").orEmpty()
                 ).joinToString(File.pathSeparator)
                 val java = File(jdk, "bin/java")
+                val jliLibrary = jdk.walkTopDown().maxDepth(8).firstOrNull {
+                    it.isFile && it.name == "libjli.so"
+                } ?: error("JDK runtime library libjli.so is missing. Delete the installed toolchain and reinstall Build Tools.")
+                val jdkLibraryPaths = (jdk.walkTopDown().maxDepth(8)
+                    .filter { it.isDirectory && (it.name == "lib" || it.name == "server" || it.name == "aarch64") }
+                    .map { it.absolutePath }.toList() + jliLibrary.parentFile.absolutePath).distinct()
                 val wrapperJar = File(gradleRoot, "gradle/wrapper/gradle-wrapper.jar")
                 if (!wrapperJar.isFile) error("gradle/wrapper/gradle-wrapper.jar is missing.")
                 val command = listOf(
@@ -197,11 +203,9 @@ class BuildClient(private val context: Context) {
                         environment()["HOME"] = context.filesDir.absolutePath
                         environment()["PATH"] = envPath
                                 environment()["JAVA_TOOL_OPTIONS"] = "-XX:-UseCompressedOops -Xint"
-                        environment()["LD_LIBRARY_PATH"] = listOf(
-                            File(jdk, "lib").absolutePath,
-                            File(jdk, "lib/server").absolutePath,
-                            System.getenv("LD_LIBRARY_PATH").orEmpty()
-                        ).filter { it.isNotBlank() }.joinToString(File.pathSeparator)
+                        environment()["LD_LIBRARY_PATH"] = (jdkLibraryPaths +
+                            System.getenv("LD_LIBRARY_PATH").orEmpty().split(File.pathSeparator))
+                            .filter { it.isNotBlank() }.distinct().joinToString(File.pathSeparator)
                     }
                     .start()
                 process.inputStream.bufferedReader().useLines { lines -> lines.forEach { line -> log(line) } }
@@ -447,6 +451,12 @@ class ToolchainManager(private val context: Context) {
     private fun runTool(script: File, javaHome: File, args: List<String>, progress: (String) -> Unit, acceptLicenses: Boolean = false) {
         val toolsHome = script.parentFile?.parentFile ?: error("Invalid Android SDK manager path.")
         val java = File(javaHome, "bin/java")
+        val jliLibrary = javaHome.walkTopDown().maxDepth(8).firstOrNull {
+            it.isFile && it.name == "libjli.so"
+        } ?: error("JDK runtime library libjli.so is missing. Reinstall the local build tools.")
+        val jdkLibraryPaths = (javaHome.walkTopDown().maxDepth(8)
+            .filter { it.isDirectory && (it.name == "lib" || it.name == "server" || it.name == "aarch64") }
+            .map { it.absolutePath }.toList() + jliLibrary.parentFile.absolutePath).distinct()
         val classpath = File(toolsHome, "lib/*").absolutePath
         val command = listOf(
             "/system/bin/linker64",
@@ -464,6 +474,9 @@ class ToolchainManager(private val context: Context) {
                 environment()["ANDROID_SDK_ROOT"] = sdk.absolutePath
                 environment()["PATH"] = File(javaHome, "bin").absolutePath + File.pathSeparator + System.getenv("PATH").orEmpty()
                 environment()["JAVA_TOOL_OPTIONS"] = "-XX:-UseCompressedOops -Xint"
+                environment()["LD_LIBRARY_PATH"] = (jdkLibraryPaths +
+                    System.getenv("LD_LIBRARY_PATH").orEmpty().split(File.pathSeparator))
+                    .filter { it.isNotBlank() }.distinct().joinToString(File.pathSeparator)
             }.start()
         if (acceptLicenses) {
             process.outputStream.use { it.write(("y\n".repeat(100)).toByteArray()) }
