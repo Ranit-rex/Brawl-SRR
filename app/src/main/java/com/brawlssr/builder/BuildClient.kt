@@ -199,7 +199,13 @@ class BuildClient(private val context: Context) {
                     .map { it.absolutePath }.toList() + jliLibrary.parentFile.absolutePath).distinct()
                 val wrapperJar = File(gradleRoot, "gradle/wrapper/gradle-wrapper.jar")
                 val gradleArgs = listOf(
-                    "--no-daemon", "--stacktrace", "--init-script", initScript.absolutePath, "assembleDebug",
+                    "--no-daemon",
+                    "--stacktrace",
+                    "--init-script", initScript.absolutePath,
+                    "-Dorg.gradle.daemon=false",
+                    // Match the launcher JVM so --no-daemon does not fork a single-use daemon.
+                    "-Dorg.gradle.jvmargs=",
+                    "assembleDebug",
                     "-Pandroid.aapt2FromMavenOverride=${aapt2.absolutePath}"
                 )
                 // App-private filesDir can be mounted noexec on Android.
@@ -242,7 +248,7 @@ class BuildClient(private val context: Context) {
                             "jdk.unsupported", "jdk.zipfs"
                         ).joinToString(",")
                         environment()["JAVA_TOOL_OPTIONS"] =
-                            "--limit-modules=$javaModules -Djava.library.path=${jdkLibraryPaths.joinToString(File.pathSeparator)} -XX:-UseCompressedOops -Xint"
+                            "--limit-modules=$javaModules -Djava.library.path=${jdkLibraryPaths.joinToString(File.pathSeparator)} -Djdk.lang.Process.launchMechanism=FORK -XX:-UseCompressedOops -Xint"
                         environment()["LD_LIBRARY_PATH"] = (jdkLibraryPaths +
                             System.getenv("LD_LIBRARY_PATH").orEmpty().split(File.pathSeparator))
                             .filter { it.isNotBlank() }.distinct().joinToString(File.pathSeparator)
