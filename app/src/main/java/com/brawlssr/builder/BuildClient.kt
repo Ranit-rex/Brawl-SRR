@@ -137,7 +137,7 @@ class BuildClient(private val context: Context) {
                         environment()["GRADLE_USER_HOME"] = File(root, "gradle-cache").absolutePath
                         environment()["HOME"] = context.filesDir.absolutePath
                         environment()["PATH"] = envPath
-                        environment()["JAVA_TOOL_OPTIONS"] = "-XX:-UseCompressedOops"
+                        environment()["JAVA_TOOL_OPTIONS"] = "-XX:-UseCompressedOops -Xint"
                     }
                     .start()
                 process.inputStream.bufferedReader().useLines { lines -> lines.forEach { line -> log(line) } }
