@@ -202,7 +202,7 @@ class BuildClient(private val context: Context) {
                         environment()["GRADLE_USER_HOME"] = File(root, "gradle-cache").absolutePath
                         environment()["HOME"] = context.filesDir.absolutePath
                         environment()["PATH"] = envPath
-                                environment()["JAVA_TOOL_OPTIONS"] = "-XX:-UseCompressedOops -Xint"
+                                environment()["JAVA_TOOL_OPTIONS"] = "-XX:-UseCompressedOops -Xint -Dcom.android.sdklib.toolsdir=${toolsHome.absolutePath}"
                         environment()["LD_LIBRARY_PATH"] = (jdkLibraryPaths +
                             System.getenv("LD_LIBRARY_PATH").orEmpty().split(File.pathSeparator))
                             .filter { it.isNotBlank() }.distinct().joinToString(File.pathSeparator)
@@ -458,10 +458,12 @@ class ToolchainManager(private val context: Context) {
             .filter { it.isDirectory && (it.name == "lib" || it.name == "server" || it.name == "aarch64") }
             .map { it.absolutePath }.toList() + jliLibrary.parentFile.absolutePath).distinct()
         val classpath = File(toolsHome, "lib/*").absolutePath
+        // Pass the SDK-manager system property through JAVA_TOOL_OPTIONS.
+        // The Android linker launcher can forward a leading -D option to the
+        // SDK-manager CLI instead of having the Java VM consume it.
         val command = listOf(
             "/system/bin/linker64",
             java.absolutePath,
-            "-Dcom.android.sdklib.toolsdir=${toolsHome.absolutePath}",
             "-classpath", classpath,
             "com.android.sdklib.tool.sdkmanager.SdkManagerCli"
         ) + args
