@@ -256,7 +256,7 @@ private fun BuilderScreen() {
                     }
                 }
 
-                SectionCard("03  OR SELECT PROJECT ZIP", "Choose a ZIP containing your Gradle project, including gradlew and gradle/wrapper.") {
+                SectionCard("03  OR SELECT PROJECT ZIP", "Choose an Android project ZIP. Gradle Wrapper is optional — if it is missing, the builder downloads a compatible Gradle version automatically.") {
                     OutlinedButton(onClick = { picker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) }, modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(12.dp)) {
                         Icon(Icons.Default.FolderOpen, null, tint = Accent)
                         Spacer(Modifier.width(8.dp))
@@ -439,13 +439,15 @@ private fun inspectRepositoryZip(file: File): String = try {
         val modules = gradleFiles.filter { it.endsWith("build.gradle") || it.endsWith("build.gradle.kts") }
             .map { it.substringBeforeLast('/') }.filter { it.isNotBlank() }.distinct()
         val root = entries.firstOrNull { it.name.endsWith("/settings.gradle") || it.name.endsWith("/settings.gradle.kts") }
-        val wrapper = entries.any { it.name.endsWith("/gradle/wrapper/gradle-wrapper.jar") }
+        val wrapperScript = entries.any { it.name.endsWith("/gradlew") }
+        val wrapperJar = entries.any { it.name.endsWith("/gradle/wrapper/gradle-wrapper.jar") }
+        val wrapper = wrapperScript && wrapperJar
         buildString {
             appendLine("Files in source ZIP: ${entries.size}")
             appendLine("Gradle build files: ${gradleFiles.size}")
             appendLine("Detected modules: ${modules.joinToString().ifBlank { "Not detected" }}")
             appendLine("Settings file: ${root?.name?.substringAfter('/', root.name) ?: "Not found"}")
-            append("Gradle wrapper: ${if (wrapper) "Present" else "Missing"}")
+            append("Gradle wrapper: ${if (wrapper) "Complete" else "Missing/incomplete — builder will download the compatible Gradle distribution automatically"}")
             if (manifests.isNotEmpty()) appendLine().append("Android manifest: Present")
             else appendLine().append("Android manifest: Not found")
         }.trim()
