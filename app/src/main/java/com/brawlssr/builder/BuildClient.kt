@@ -198,13 +198,21 @@ class BuildClient(private val context: Context) {
                     .filter { it.isDirectory && (it.name == "lib" || it.name == "server" || it.name == "aarch64") }
                     .map { it.absolutePath }.toList() + jliLibrary.parentFile.absolutePath).distinct()
                 val wrapperJar = File(gradleRoot, "gradle/wrapper/gradle-wrapper.jar")
-                // Gradle 8.x defaults to a single-use daemon with these JVM args.
-                // Android blocks exec() of app-private jdk/bin/java, so start the
-                // launcher JVM with the exact same defaults. Gradle can then reuse
-                // this process when --no-daemon is set instead of spawning a child.
+                // Gradle only reuses the launcher JVM when org.gradle.jvmargs exactly
+                // matches its current input arguments. Include every JAVA_TOOL_OPTIONS
+                // flag (not just Gradle's defaults), otherwise it forks a daemon and
+                // Android blocks exec() of app-private jdk/bin/java.
+                val javaModules = listOf(
+                    "java.base", "java.compiler", "java.datatransfer", "java.desktop",
+                    "java.instrument", "java.logging", "java.management", "java.management.rmi",
+                    "java.naming", "java.net.http", "java.prefs", "java.rmi", "java.scripting",
+                    "java.security.jgss", "java.security.sasl", "java.sql", "java.transaction.xa",
+                    "java.xml", "jdk.compiler", "jdk.crypto.cryptoki", "jdk.crypto.ec",
+                    "jdk.unsupported", "jdk.zipfs"
+                ).joinToString(",")
+                val gradleJvmArgs = "--limit-modules=$javaModules -Djava.library.path=${jdkLibraryPaths.joinToString(File.pathSeparator)} -Djdk.lang.Process.launchMechanism=FORK -XX:-UseCompressedOops -Xint -Xmx512m -XX:MaxMetaspaceSize=384m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8"
                 val gradleUserHome = File(root, "gradle-cache")
                 gradleUserHome.mkdirs()
-                val gradleJvmArgs = "-Xmx512m -XX:MaxMetaspaceSize=384m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8"
                 val userGradleProperties = File(gradleUserHome, "gradle.properties")
                 val existingGradleProperties = userGradleProperties.takeIf { it.isFile }?.readLines().orEmpty()
                 val retainedGradleProperties = existingGradleProperties.filterNot {
@@ -254,16 +262,7 @@ class BuildClient(private val context: Context) {
                                 // This Android ARM64 JDK build omits libextnet.so while retaining the
                         // jdk.net module. Exclude that optional module so Java networking
                         // does not initialize LinuxSocketOptions and fail before Gradle downloads.
-                        val javaModules = listOf(
-                            "java.base", "java.compiler", "java.datatransfer", "java.desktop",
-                            "java.instrument", "java.logging", "java.management", "java.management.rmi",
-                            "java.naming", "java.net.http", "java.prefs", "java.rmi", "java.scripting",
-                            "java.security.jgss", "java.security.sasl", "java.sql", "java.transaction.xa",
-                            "java.xml", "jdk.compiler", "jdk.crypto.cryptoki", "jdk.crypto.ec",
-                            "jdk.unsupported", "jdk.zipfs"
-                        ).joinToString(",")
-                        environment()["JAVA_TOOL_OPTIONS"] =
-                            "--limit-modules=$javaModules -Djava.library.path=${jdkLibraryPaths.joinToString(File.pathSeparator)} -Djdk.lang.Process.launchMechanism=FORK -XX:-UseCompressedOops -Xint $gradleJvmArgs"
+                        environment()["JAVA_TOOL_OPTIONS"] = gradleJvmArgs
                         environment()["LD_LIBRARY_PATH"] = (jdkLibraryPaths +
                             System.getenv("LD_LIBRARY_PATH").orEmpty().split(File.pathSeparator))
                             .filter { it.isNotBlank() }.distinct().joinToString(File.pathSeparator)
