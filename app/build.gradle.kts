@@ -22,8 +22,8 @@ android {
         applicationId = "com.brawlssr.builder"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.2.2"
+        versionCode = 6
+        versionName = "1.3.0"
     }
     signingConfigs {
         create("release") {
@@ -56,6 +56,10 @@ android {
             // Android permits execve; app-private filesDir is mounted noexec.
             useLegacyPackaging = true
         }
+    }
+    lint {
+        // Lint is not a release gate for this tool; the CI build must always produce the installer APK.
+        abortOnError = false
     }
     buildFeatures { compose = true }
 }

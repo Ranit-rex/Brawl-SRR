@@ -20,12 +20,27 @@ The first-run installer downloads:
 
 Toolchain files, Gradle caches, build logs, history and generated APKs are stored in the app's private storage. APKs can be exported to the phone's public Downloads folder. Uninstalling the app removes private history and internal APK copies.
 
+## Features (v1.3.0)
+
+- **GitHub integration**: sign in with a personal access token (stored encrypted), browse your repositories (private included), pick a branch or an exact commit, and build it. Public repos also work by URL without a token.
+- **Build targets**: Debug APK, Release APK, Release AAB.
+- **Signing manager** (Tools tab): create a PKCS12 key with the on-device keytool, or import `.jks`/`.p12`. Passwords are encrypted with the Android Keystore; export the keystore to Downloads so it survives an uninstall. Release builds are signed through a Gradle init script that receives credentials via environment variables only.
+- **Package conflict detection**: before installing, the APK's signing key and version are compared with any installed copy of the same package.
+- **Build reliability**: `local.properties` is pinned to this phone's SDK, heap size adapts to device RAM, corrupt toolchain downloads are discarded, and failed builds end with a plain-language **diagnosis** (dependencies, SDK platform, memory, JDK, signing).
+- **APK analyzer** (History → Details): package, version, SDK levels, permissions, signature type.
+- **Backup & restore**: history, logs and APK/AAB files to a ZIP in `Downloads/Brawl SSR`.
+- **Build notifications** when a build finishes.
+
+## Not implemented yet
+
+Code editor/terminal, AI assistant, cloud builds, scheduled and push-triggered builds, Play Store publishing and subscriptions are roadmap items that need their own backend or large UI work.
+
 ## Requirements and limitations
 
 - ARM64 Android device; recommended 8 GB RAM and at least 3 GB free storage for toolchain, Gradle caches and projects.
 - Internet is needed for the one-time toolchain download and for Gradle/Maven dependencies on first build. Compilation itself runs on-device.
 - Large Android projects may take several minutes and can be terminated by Android if the device is low on memory.
-- The initial implementation targets debug APKs via `assembleDebug`.
+- Build targets: Debug APK (`assembleDebug`), Release APK (`assembleRelease`) and Release AAB (`bundleRelease`).
 - Only build ZIPs from sources you trust: Gradle build scripts execute code locally with the app's permissions.
 
 ## Build the Brawl SSR Builder app

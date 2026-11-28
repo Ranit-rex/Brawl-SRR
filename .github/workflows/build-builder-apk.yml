@@ -2,7 +2,7 @@ name: Build Brawl SSR Builder APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'claude/**']
     paths:
       - 'app/**'
       - '.github/workflows/build-builder-apk.yml'

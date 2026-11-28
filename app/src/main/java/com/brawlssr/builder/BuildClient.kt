@@ -56,10 +56,53 @@ data class BuildRun(
     val createdAt: String,
     val updatedAt: String,
     val sourceRepo: String,
-    val sourceRef: String
+    val sourceRef: String,
+    val task: String = BuildTask.DEBUG_APK.name
 )
 
-data class DownloadedApk(val uri: Uri, val displayName: String)
+enum class BuildTask(val label: String, val gradleTask: String, val extension: String, val releaseLike: Boolean) {
+    DEBUG_APK("Debug APK", "assembleDebug", "apk", false),
+    RELEASE_APK("Release APK", "assembleRelease", "apk", true),
+    RELEASE_AAB("Release AAB", "bundleRelease", "aab", true)
+}
+
+data class BuildOptions(
+    val task: BuildTask = BuildTask.DEBUG_APK,
+    val signing: SigningProfile? = null,
+    val sourceRepo: String = "Local project ZIP",
+    val sourceRef: String = "device"
+)
+
+data class DownloadedApk(val uri: Uri, val displayName: String, val installable: Boolean = true)
+
+/** Creates a file in Downloads/Brawl SSR through MediaStore and streams [write] into it. */
+fun saveToDownloads(context: Context, name: String, mime: String, write: (java.io.OutputStream) -> Unit): Uri {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+        // Android 8/9: no scoped MediaStore.Downloads. Save in the app's external
+        // Download folder and share it through FileProvider instead.
+        val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Brawl SSR").apply { mkdirs() }
+        val file = File(dir, name)
+        file.outputStream().use { write(it) }
+        return androidx.core.content.FileProvider.getUriForFile(context, "com.brawlssr.builder.files", file)
+    }
+    val values = ContentValues().apply {
+        put(MediaStore.Downloads.DISPLAY_NAME, name)
+        put(MediaStore.Downloads.MIME_TYPE, mime)
+        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Brawl SSR")
+        put(MediaStore.Downloads.IS_PENDING, 1)
+    }
+    val resolver = context.contentResolver
+    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+        ?: error("Could not create $name in Downloads.")
+    try {
+        resolver.openOutputStream(uri, "w")?.use { write(it) } ?: error("Could not save $name to Downloads.")
+        resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+    } catch (e: Exception) {
+        resolver.delete(uri, null, null)
+        throw e
+    }
+    return uri
+}
 
 class BuildClient(private val context: Context) {
     private val root = File(context.filesDir, "local-builder")
@@ -113,13 +156,33 @@ class BuildClient(private val context: Context) {
             }
         }
 
-    suspend fun start(uri: Uri, filename: String, number: Int, onLog: (String) -> Unit): BuildRun =
-        startWithInput({ context.contentResolver.openInputStream(uri) }, filename, number, onLog)
+    suspend fun start(uri: Uri, filename: String, number: Int, options: BuildOptions = BuildOptions(), onLog: (String) -> Unit): BuildRun =
+        startWithInput({ context.contentResolver.openInputStream(uri) }, filename, number, options, onLog)
 
-    suspend fun start(file: File, filename: String, number: Int, onLog: (String) -> Unit): BuildRun =
-        startWithInput({ file.inputStream() }, filename, number, onLog)
+    suspend fun start(file: File, filename: String, number: Int, options: BuildOptions = BuildOptions(), onLog: (String) -> Unit): BuildRun =
+        startWithInput({ file.inputStream() }, filename, number, options, onLog)
 
-    private suspend fun startWithInput(openInput: () -> InputStream?, filename: String, number: Int, onLog: (String) -> Unit): BuildRun =
+    private fun recommendedHeapMb(): Int {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val info = android.app.ActivityManager.MemoryInfo()
+        am.getMemoryInfo(info)
+        return ((info.totalMem / (1024L * 1024L)) / 4).toInt().coerceIn(512, 2048)
+    }
+
+    /**
+     * Projects often ship a local.properties that points sdk.dir at the author's
+     * machine, which makes AGP ignore ANDROID_HOME. Always pin it to this phone's SDK.
+     */
+    private fun pinSdkLocation(gradleRoot: File, sdk: File) {
+        val file = File(gradleRoot, "local.properties")
+        val kept = file.takeIf { it.isFile }?.readLines().orEmpty().filterNot {
+            val key = it.substringBefore("=").trim()
+            key == "sdk.dir" || key == "ndk.dir"
+        }
+        file.writeText((kept + "sdk.dir=${sdk.absolutePath.replace("\\", "\\\\")}").joinToString("\n", postfix = "\n"))
+    }
+
+    private suspend fun startWithInput(openInput: () -> InputStream?, filename: String, number: Int, options: BuildOptions, onLog: (String) -> Unit): BuildRun =
         withContext(Dispatchers.IO) {
             val id = UUID.randomUUID().toString()
             val wakeLock = (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
@@ -131,7 +194,6 @@ class BuildClient(private val context: Context) {
                 logFile.appendText(line + "\n")
                 onLog(line)
             }
-            val run = BuildRun(id, number, filename, "in_progress", null, now, now, "Local project ZIP", "device")
             var conclusion = "failure"
             var workingProject: File? = null
             try {
@@ -140,7 +202,7 @@ class BuildClient(private val context: Context) {
                 val projectDir = File(projects, id)
                 workingProject = projectDir
                 projectDir.mkdirs()
-                log("BRAWL SSR — ON-DEVICE BUILD")
+                log("BRAWL SSR — ON-DEVICE BUILD (${options.task.label})")
                 log("Extracting project ZIP on this phone…")
                 openInput()?.use { input ->
                     java.util.zip.ZipInputStream(BufferedInputStream(input)).use { zip ->
@@ -165,6 +227,7 @@ class BuildClient(private val context: Context) {
                 val wrapper = File(gradleRoot, "gradlew")
                 if (wrapper.isFile) wrapper.setExecutable(true, false)
                 val sdk = toolchain.sdkDir()
+                pinSdkLocation(gradleRoot, sdk)
                 val jdk = toolchain.javaHome()
                 val java = File(jdk, "bin/java")
                 // Gradle's daemon launcher uses execve(JAVA_HOME/bin/java). Android
@@ -202,6 +265,27 @@ class BuildClient(private val context: Context) {
                 }
                 val aapt2 = File(sdk, "build-tools/34.0.4/aapt2")
                 if (!aapt2.exists()) error("Android ARM64 aapt2 tool is missing. Reinstall Build Tools.")
+                // Release signing: credentials reach Gradle only through environment
+                // variables of the build process, never through files in the project.
+                val signingEnv = mutableMapOf<String, String>()
+                if (options.task.releaseLike) {
+                    val profile = options.signing
+                    if (profile == null) {
+                        log("WARNING: no signing profile selected. The release output will be UNSIGNED and cannot be installed. Create one in Tools → Signing.")
+                    } else {
+                        val manager = SigningManager(context)
+                        val keystore = manager.keystoreFile(profile)
+                        if (!keystore.isFile) error("Signing keystore for '${profile.name}' is missing. Re-import it in Tools → Signing.")
+                        val (storePassword, keyPassword) = manager.passwords(profile)
+                            ?: error("Saved passwords for '${profile.name}' cannot be read. Re-import the keystore in Tools → Signing.")
+                        signingEnv["BRAWLSSR_SIGN_STORE"] = keystore.absolutePath
+                        signingEnv["BRAWLSSR_SIGN_STORE_TYPE"] = profile.storeType
+                        signingEnv["BRAWLSSR_SIGN_STOREPASS"] = storePassword
+                        signingEnv["BRAWLSSR_SIGN_ALIAS"] = profile.alias
+                        signingEnv["BRAWLSSR_SIGN_KEYPASS"] = keyPassword
+                        log("Signing with profile '${profile.name}' (alias ${profile.alias}).")
+                    }
+                }
                 val initScript = File(root, "androidide-local-build.init.gradle")
                 initScript.writeText("""
                     gradle.beforeProject { project ->
@@ -210,6 +294,23 @@ class BuildClient(private val context: Context) {
                                 def androidExtension = project.extensions.findByName('android')
                                 if (androidExtension != null) {
                                     androidExtension.buildToolsVersion = '34.0.4'
+                                }
+                            }
+                        }
+                        project.plugins.withId('com.android.application') {
+                            def storePath = System.getenv('BRAWLSSR_SIGN_STORE')
+                            def androidExtension = project.extensions.findByName('android')
+                            if (storePath && androidExtension != null) {
+                                def signingConfig = androidExtension.signingConfigs.maybeCreate('brawlssrRelease')
+                                signingConfig.storeFile = new File(storePath)
+                                signingConfig.storeType = System.getenv('BRAWLSSR_SIGN_STORE_TYPE')
+                                signingConfig.storePassword = System.getenv('BRAWLSSR_SIGN_STOREPASS')
+                                signingConfig.keyAlias = System.getenv('BRAWLSSR_SIGN_ALIAS')
+                                signingConfig.keyPassword = System.getenv('BRAWLSSR_SIGN_KEYPASS')
+                                androidExtension.buildTypes.configureEach { buildType ->
+                                    if (buildType.name == 'release') {
+                                        buildType.signingConfig = signingConfig
+                                    }
                                 }
                             }
                         }
@@ -243,15 +344,10 @@ class BuildClient(private val context: Context) {
                     "java.xml", "jdk.compiler", "jdk.crypto.cryptoki", "jdk.crypto.ec",
                     "jdk.unsupported", "jdk.zipfs"
                 ).joinToString(",")
-                val gradleJvmArgs = "--limit-modules=$javaModules -Djava.library.path=${jdkLibraryPaths.joinToString(File.pathSeparator)} -Djdk.lang.Process.launchMechanism=FORK -XX:-UseCompressedOops -Xint -Xmx512m -XX:MaxMetaspaceSize=384m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8"
+                val gradleJvmArgs = "--limit-modules=$javaModules -Djava.library.path=${jdkLibraryPaths.joinToString(File.pathSeparator)} -Djdk.lang.Process.launchMechanism=FORK -XX:-UseCompressedOops -Xint -Xmx${recommendedHeapMb()}m -XX:MaxMetaspaceSize=384m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8"
                 val gradleUserHome = File(root, "gradle-cache")
                 gradleUserHome.mkdirs()
                 val userGradleProperties = File(gradleUserHome, "gradle.properties")
-                val existingGradleProperties = userGradleProperties.takeIf { it.isFile }?.readLines().orEmpty()
-                val retainedGradleProperties = existingGradleProperties.filterNot {
-                    it.trimStart().startsWith("org.gradle.jvmargs=") ||
-                    it.trimStart().startsWith("org.gradle.daemon=")
-                }
                 fun enforceInProcessGradleSettings(propertiesFile: File) {
                     val existing = propertiesFile.takeIf { it.isFile }?.readLines().orEmpty()
                     val retained = existing.filterNot {
@@ -285,7 +381,7 @@ class BuildClient(private val context: Context) {
                     "--stacktrace",
                     "--init-script", initScript.absolutePath,
                     "-Dorg.gradle.daemon=false",
-                    "assembleDebug",
+                    options.task.gradleTask,
                     "-Pandroid.aapt2FromMavenOverride=${aapt2.absolutePath}"
                 )
                 // App-private filesDir can be mounted noexec on Android.
@@ -323,6 +419,7 @@ class BuildClient(private val context: Context) {
                         // jdk.net module. Exclude that optional module so Java networking
                         // does not initialize LinuxSocketOptions and fail before Gradle downloads.
                         environment()["JAVA_TOOL_OPTIONS"] = gradleJvmArgs
+                        environment().putAll(signingEnv)
                         environment()["LD_LIBRARY_PATH"] = (jdkLibraryPaths +
                             System.getenv("LD_LIBRARY_PATH").orEmpty().split(File.pathSeparator))
                             .filter { it.isNotBlank() }.distinct().joinToString(File.pathSeparator)
@@ -331,50 +428,54 @@ class BuildClient(private val context: Context) {
                 process.inputStream.bufferedReader().useLines { lines -> lines.forEach { line -> log(line) } }
                 val exit = process.waitFor()
                 if (exit != 0) error("Gradle exited with code $exit. See full build logs.")
-                val apk = findApk(gradleRoot) ?: error("Gradle completed but no APK was found in build/outputs/apk.")
-                val saved = File(outputs, "$id-${apk.name}")
-                apk.copyTo(saved, overwrite = true)
-                log("BUILD SUCCESS — APK saved in Brawl SSR local storage.")
+                val artifact = findArtifact(gradleRoot, options.task)
+                    ?: error("Gradle completed but no .${options.task.extension} was found in build/outputs.")
+                val saved = File(outputs, "$id-${artifact.name}")
+                artifact.copyTo(saved, overwrite = true)
+                if (artifact.name.contains("unsigned", ignoreCase = true)) {
+                    log("NOTE: the output is unsigned. Select a signing profile (Tools → Signing) to get an installable release APK.")
+                }
+                log("BUILD SUCCESS — ${options.task.label} saved in Brawl SSR local storage (${saved.name}).")
                 conclusion = "success"
             } catch (e: Exception) {
                 log("BUILD FAILED: ${e.message ?: e.javaClass.simpleName}")
                 log(e.stackTraceToString())
+                val hints = BuildDiagnostics.analyze(runCatching { logFile.readText() }.getOrDefault(""))
+                if (hints.isNotEmpty()) {
+                    log("")
+                    log("── DIAGNOSIS ──")
+                    hints.forEach { log("• $it") }
+                }
                 conclusion = "failure"
+            } finally {
+                runCatching { workingProject?.deleteRecursively() }
+                if (wakeLock.isHeld) wakeLock.release()
             }
-            workingProject?.deleteRecursively()
-            if (wakeLock.isHeld) wakeLock.release()
-            BuildRun(id, number, filename, "completed", conclusion, now, timestamp(), "Local project ZIP", "device")
+            runCatching { BuildNotifier.notifyFinished(context, number, conclusion == "success", filename) }
+            BuildRun(id, number, filename, "completed", conclusion, now, timestamp(), options.sourceRepo, options.sourceRef, options.task.name)
         }
+
+    /** Reads the saved APK/AAB for a finished build, if it still exists. */
+    fun artifactFile(id: String): File? =
+        outputs.listFiles()?.firstOrNull { it.name.startsWith("$id-") && (it.extension.equals("apk", true) || it.extension.equals("aab", true)) }
+
+    suspend fun analyze(id: String): ApkInfo = withContext(Dispatchers.IO) {
+        val file = artifactFile(id) ?: error("No build output was found for this build.")
+        if (file.extension.equals("aab", true)) {
+            ApkInfo(file.name, file.length(), null, null, 0, 0, 0, emptyList(), null, false, true, null)
+        } else ApkAnalyzer.analyze(context, file)
+    }
 
     suspend fun logs(id: String): String = withContext(Dispatchers.IO) {
         File(logs, "$id.log").takeIf { it.exists() }?.readText() ?: "No build log found."
     }
 
     suspend fun downloadApk(id: String): DownloadedApk = withContext(Dispatchers.IO) {
-        val apk = outputs.listFiles()?.firstOrNull { it.name.startsWith("$id-") && it.extension.equals("apk", true) }
-            ?: error("No APK was generated for this build.")
-        val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, apk.name)
-            put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Brawl SSR")
-                put(MediaStore.Downloads.IS_PENDING, 1)
-            }
-        }
-        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
-            MediaStore.Downloads.EXTERNAL_CONTENT_URI else MediaStore.Files.getContentUri("external")
-        val uri = context.contentResolver.insert(collection, values) ?: error("Could not create APK in Downloads.")
-        try {
-            context.contentResolver.openOutputStream(uri, "w")?.use { out -> apk.inputStream().use { it.copyTo(out) } }
-                ?: error("Could not save APK to Downloads.")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
-            }
-        } catch (e: Exception) {
-            context.contentResolver.delete(uri, null, null)
-            throw e
-        }
-        DownloadedApk(uri, apk.name)
+        val file = artifactFile(id) ?: error("No build output was found for this build.")
+        val isAab = file.extension.equals("aab", true)
+        val mime = if (isAab) "application/octet-stream" else "application/vnd.android.package-archive"
+        val uri = saveToDownloads(context, file.name, mime) { out -> file.inputStream().use { it.copyTo(out) } }
+        DownloadedApk(uri, file.name, installable = !isAab)
     }
 
     private fun ensureGradleDistribution(projectDir: File, progress: (String) -> Unit): File {
@@ -384,7 +485,7 @@ class BuildClient(private val context: Context) {
             .find(propertiesText)?.groupValues?.get(1)
         val projectText = safeWalkFiles(projectDir, 5)
             .filter { it.isFile && (it.name.endsWith(".gradle") || it.name.endsWith(".gradle.kts") || it.name == "libs.versions.toml") }
-            .take(80).joinToString("\\n") { runCatching { it.readText().take(200_000) }.getOrDefault("") }
+            .take(80).joinToString("\n") { runCatching { it.readText().take(200_000) }.getOrDefault("") }
         val agp = Regex("""(?:com\.android\.tools\.build:gradle:|com\.android\.(?:application|library)["']?\s*(?:version\s*)?["'])([0-9]+\.[0-9]+)""")
             .find(projectText)?.groupValues?.get(1)
             ?: Regex("""(?m)^\s*agp\s*=\s*["']([0-9]+\.[0-9]+)""").find(projectText)?.groupValues?.get(1)
@@ -466,11 +567,13 @@ class BuildClient(private val context: Context) {
         return extractedLauncher.parentFile.parentFile
     }
 
-    private fun findApk(root: File): File? {
-        safeWalkFiles(root, 10).forEach { f ->
-            if (f.isFile && f.extension.equals("apk", true) && f.path.contains("/build/outputs/apk/")) return f
-        }
-        return null
+    private fun findArtifact(root: File, task: BuildTask): File? {
+        val marker = if (task == BuildTask.RELEASE_AAB) "/build/outputs/bundle/" else "/build/outputs/apk/"
+        val variant = if (task.releaseLike) "release" else "debug"
+        return safeWalkFiles(root, 10)
+            .filter { it.isFile && it.extension.equals(task.extension, true) && it.path.contains(marker) && !it.path.contains("androidTest", true) }
+            .sortedWith(compareBy<File>({ !it.path.contains(variant, true) }, { it.name.contains("unsigned", true) }))
+            .firstOrNull()
     }
 
     private fun timestamp() = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date())
@@ -492,6 +595,45 @@ class ToolchainManager(private val context: Context) {
         }
     fun javaHome(): File = findJdkHome()
         ?: error("Android JDK 17 is incomplete: bin/java or lib/modules is missing. Reinstall Build Tools.")
+    fun jdkLibraryPaths(): List<String> {
+        val home = javaHome()
+        val jli = safeWalkFiles(home, 8).firstOrNull { it.isFile && it.name == "libjli.so" }
+            ?: error("JDK runtime library libjli.so is missing. Reinstall Build Tools.")
+        return (safeWalkFiles(home, 8)
+            .filter { it.isDirectory && (it.name == "lib" || it.name == "server" || it.name == "aarch64") }
+            .map { it.absolutePath }.toList() + jli.parentFile.absolutePath).distinct()
+    }
+
+    /** Runs the on-device JDK (e.g. keytool) through the Android linker. Returns exit code and combined output. */
+    fun runJava(args: List<String>, extraEnv: Map<String, String> = emptyMap(), timeoutMinutes: Long = 5): Pair<Int, String> {
+        val home = javaHome()
+        val java = File(home, "bin/java")
+        java.setExecutable(true, false)
+        val linker = File("/system/bin/linker64")
+        if (!linker.canExecute()) error("Android 64-bit system linker is unavailable.")
+        val libs = jdkLibraryPaths()
+        val command = listOf(
+            linker.absolutePath, java.absolutePath, java.absolutePath,
+            "-Djava.library.path=${libs.joinToString(File.pathSeparator)}",
+            "-XX:-UseCompressedOops", "-Xint", "-Xmx256m", "-Dfile.encoding=UTF-8"
+        ) + args
+        val process = ProcessBuilder(command).redirectErrorStream(true).apply {
+            environment()["JAVA_HOME"] = home.absolutePath
+            environment()["LD_LIBRARY_PATH"] = (libs + System.getenv("LD_LIBRARY_PATH").orEmpty().split(File.pathSeparator))
+                .filter { it.isNotBlank() }.distinct().joinToString(File.pathSeparator)
+            environment().putAll(extraEnv)
+        }.start()
+        val watchdog = Thread {
+            try {
+                if (!process.waitFor(timeoutMinutes, TimeUnit.MINUTES)) process.destroyForcibly()
+            } catch (_: InterruptedException) { }
+        }.apply { isDaemon = true; start() }
+        val output = process.inputStream.bufferedReader().readText()
+        val code = process.waitFor()
+        watchdog.interrupt()
+        return code to output
+    }
+
     fun isInstalled(): Boolean =
         File(sdk, "build-tools/34.0.4/aapt2").isFile &&
         File(sdk, "platforms/android-35/android.jar").isFile &&
@@ -526,8 +668,16 @@ class ToolchainManager(private val context: Context) {
                 progress,
                 "8190a45776f4adbf15c266bd1a8af6a881339b8cc2a9e782f4e72c79390aa4df"
             )
-            extract(jdkArchive, jdk, "gzip")
-            jdkArchive.delete()
+            try {
+                extract(jdkArchive, jdk, "gzip")
+            } catch (e: Exception) {
+                // A truncated/corrupt cached archive would otherwise be reused forever.
+                jdkArchive.delete()
+                jdk.deleteRecursively()
+                throw e
+            } finally {
+                jdkArchive.delete()
+            }
             if (findJdkHome() == null) {
                 error("JDK installation is incomplete: the archive must contain bin/java and lib/modules. Reinstall failed.")
             }

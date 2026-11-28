@@ -1,6 +1,8 @@
 package com.brawlssr.builder
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -38,10 +40,10 @@ import java.util.Locale
 import java.io.File
 import java.util.zip.ZipFile
 
-private val Ink = Color(0xFF101114)
-private val Panel = Color(0xFF1B1D22)
-private val Accent = Color(0xFFB8F36B)
-private val Muted = Color(0xFF9297A3)
+internal val Ink = Color(0xFF101114)
+internal val Panel = Color(0xFF1B1D22)
+internal val Accent = Color(0xFFB8F36B)
+internal val Muted = Color(0xFF9297A3)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -67,7 +69,14 @@ private fun BuilderScreen() {
     var selectedName by remember { mutableStateOf("") }
     var repositoryUrl by remember { mutableStateOf("") }
     var repositoryBranch by remember { mutableStateOf("main") }
-    var githubToken by remember { mutableStateOf("") }
+    val secure = remember { SecureStore(context) }
+    val signingManager = remember { SigningManager(context) }
+    var githubToken by remember { mutableStateOf(secure.get("github_token").orEmpty()) }
+    var signingProfiles by remember { mutableStateOf(signingManager.list()) }
+    var selectedTask by remember { mutableStateOf(BuildTask.DEBUG_APK) }
+    var selectedProfileId by remember { mutableStateOf<String?>(null) }
+    var sourceRepoLabel by remember { mutableStateOf("Local project ZIP") }
+    var sourceRefLabel by remember { mutableStateOf("device") }
     var repositoryZip by remember { mutableStateOf<File?>(null) }
     var repositoryInfo by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf("Local builder ready") }
@@ -82,11 +91,19 @@ private fun BuilderScreen() {
     var message by remember { mutableStateOf<String?>(null) }
     var liveLog by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(Unit) {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             selectedFile = uri
             repositoryZip = null
+            sourceRepoLabel = "Local project ZIP"
+            sourceRefLabel = "device"
             selectedName = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':') ?: "android-project.zip"
             status = "Project selected"
             details = selectedName
@@ -117,11 +134,11 @@ private fun BuilderScreen() {
             }
 
             Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(14.dp)).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf("Build", "History").forEach { tab ->
+                listOf("Build", "History", "Tools").forEach { tab ->
                     val selected = selectedTab == tab
                     Surface(Modifier.weight(1f).clickable { selectedTab = tab }, color = if (selected) Accent else Color.Transparent, shape = RoundedCornerShape(11.dp)) {
                         Row(Modifier.padding(vertical = 11.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                            Icon(if (tab == "Build") Icons.Default.Build else Icons.Default.History, null, tint = if (selected) Ink else Muted, modifier = Modifier.size(16.dp))
+                            Icon(when (tab) { "Build" -> Icons.Default.Build; "History" -> Icons.Default.History; else -> Icons.Default.Settings }, null, tint = if (selected) Ink else Muted, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(7.dp))
                             Text(tab, color = if (selected) Ink else Muted, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                             if (tab == "History" && history.isNotEmpty()) Text(" ${history.size}", color = if (selected) Ink else Accent, fontSize = 10.sp)
@@ -213,10 +230,23 @@ private fun BuilderScreen() {
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         label = { Text("GitHub token (private repos only)") },
-                        placeholder = { Text("Optional for public repositories") },
+                        placeholder = { Text("Optional for public repositories; saved encrypted") },
                         visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                         colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = Accent, unfocusedBorderColor = Muted, focusedLabelColor = Accent, unfocusedLabelColor = Muted)
                     )
+                    GitHubBrowser(
+                        token = githubToken,
+                        onTokenValidated = { secure.put("github_token", it) },
+                        onPick = { repoName, ref ->
+                            repositoryUrl = "https://github.com/$repoName"
+                            repositoryBranch = ref
+                            repositoryZip = null
+                            repositoryInfo = null
+                        }
+                    )
+                    if (githubToken.isNotBlank()) {
+                        TextButton(onClick = { githubToken = ""; secure.remove("github_token") }) { Text("Forget saved token", color = Muted, fontSize = 11.sp) }
+                    }
                     Button(
                         onClick = {
                             scope.launch {
@@ -228,6 +258,9 @@ private fun BuilderScreen() {
                                         handler.post { details = line; liveLog = (liveLog + line + "\n").takeLast(5000) }
                                     }
                                     selectedFile = null
+                                    if (githubToken.isNotBlank()) secure.put("github_token", githubToken)
+                                    sourceRepoLabel = repositoryUrl.removePrefix("https://github.com/").trimEnd('/')
+                                    sourceRefLabel = repositoryBranch.trim().ifBlank { "main" }.let { if (it.length >= 40) it.take(7) else it }
                                     selectedName = repositoryUrl.trimEnd('/').substringAfterLast('/').ifBlank { "github-project" } + "-" + repositoryBranch + ".zip"
                                     repositoryInfo = inspectRepositoryZip(repositoryZip!!)
                                     status = "GitHub repository connected"
@@ -268,6 +301,30 @@ private fun BuilderScreen() {
                     if (selectedFile != null) Text(selectedName, color = Accent, fontSize = 12.sp)
                 }
 
+                SectionCard("04  BUILD OPTIONS", "Choose what to build. Release builds are signed with your selected profile.") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        BuildTask.values().forEach { task ->
+                            val on = selectedTask == task
+                            Surface(Modifier.weight(1f).clickable { selectedTask = task }, color = if (on) Accent else Color(0xFF111318), shape = RoundedCornerShape(10.dp)) {
+                                Text(task.label, Modifier.padding(vertical = 10.dp, horizontal = 4.dp), color = if (on) Ink else Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                            }
+                        }
+                    }
+                    if (selectedTask.releaseLike) {
+                        if (signingProfiles.isEmpty()) {
+                            Text("No signing profile yet. Open Tools → Signing to create or import one; otherwise the release output is unsigned.", color = Color(0xFFFFC66D), fontSize = 11.sp)
+                        } else {
+                            Text("Sign with:", color = Muted, fontSize = 11.sp)
+                            signingProfiles.forEach { p ->
+                                val on = (selectedProfileId ?: signingProfiles.first().id) == p.id
+                                Surface(Modifier.fillMaxWidth().clickable { selectedProfileId = p.id }, color = if (on) Color(0xFF263322) else Color(0xFF111318), shape = RoundedCornerShape(10.dp)) {
+                                    Text((if (on) "● " else "○ ") + p.name + "  (" + p.alias + ")", Modifier.padding(11.dp), color = if (on) Accent else Color.White, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Button(
                     onClick = {
                         val uri = selectedFile
@@ -276,20 +333,26 @@ private fun BuilderScreen() {
                         scope.launch {
                             busy = true
                             status = "Building locally on this phone"
-                            details = "Extracting source and running Gradle assembleDebug…"
+                            details = "Extracting source and running Gradle ${selectedTask.gradleTask}…"
                             liveLog = ""
                             try {
-                                val run = if (sourceZip != null) client.start(sourceZip, selectedName.ifBlank { "github-project.zip" }, history.size + 1) { line ->
+                                val options = BuildOptions(
+                                    task = selectedTask,
+                                    signing = if (selectedTask.releaseLike) signingProfiles.firstOrNull { it.id == (selectedProfileId ?: signingProfiles.firstOrNull()?.id) } else null,
+                                    sourceRepo = sourceRepoLabel,
+                                    sourceRef = sourceRefLabel
+                                )
+                                val run = if (sourceZip != null) client.start(sourceZip, selectedName.ifBlank { "github-project.zip" }, history.size + 1, options) { line ->
                                     handler.post {
                                         liveLog = (liveLog + line + "\n").takeLast(7000)
                                         details = line.take(180)
                                     }
-                                } else client.start(uri!!, selectedName.ifBlank { "android-project.zip" }, history.size + 1) { line ->
+                                } else client.start(uri!!, selectedName.ifBlank { "android-project.zip" }, history.size + 1, options) { line ->
                                     handler.post { liveLog = (liveLog + line + "\n").takeLast(7000); details = line.take(180) }
                                 }
                                 saveRun(run)
                                 status = if (run.conclusion == "success") "Build successful" else "Build failed"
-                                details = if (run.conclusion == "success") "APK compiled on this phone. Open History to save it to Downloads." else "Compilation failed. Open History → Logs to inspect the error."
+                                details = if (run.conclusion == "success") "${selectedTask.label} built on this phone. Open History to save it to Downloads." else "Compilation failed. Open History → Logs to inspect the error and the diagnosis."
                                 selectedTab = "History"
                             } catch (e: Exception) {
                                 status = "Build failed"
@@ -321,6 +384,18 @@ private fun BuilderScreen() {
                         }
                     }
                 }
+            } else if (selectedTab == "Tools") {
+                ToolsTab(
+                    profiles = signingProfiles,
+                    onProfilesChanged = { signingProfiles = signingManager.list() },
+                    historyJson = { encodeHistory(history) },
+                    onHistoryRestored = { json ->
+                        val restored = loadHistory(json)
+                        history = (restored + history).distinctBy { it.id }.sortedByDescending { it.createdAt }.take(200)
+                        prefs.edit().putString("runs", encodeHistory(history)).apply()
+                    },
+                    onMessage = { message = it }
+                )
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -341,6 +416,12 @@ private fun BuilderScreen() {
                         BuildHistoryCard(
                             run = run,
                             downloading = downloadingId == run.id,
+                            onDetails = {
+                                scope.launch {
+                                    logTitle = "Build #${run.number} output details"
+                                    logsText = try { client.analyze(run.id).toReport() } catch (e: Exception) { e.message ?: "Could not analyze the output." }
+                                }
+                            },
                             onLogs = {
                                 scope.launch {
                                     logTitle = "Build #${run.number} logs"
@@ -352,10 +433,15 @@ private fun BuilderScreen() {
                                     downloadingId = run.id
                                     try {
                                         val apk = client.downloadApk(run.id)
-                                        message = "APK saved to Downloads/Brawl SSR: ${apk.displayName}"
-                                        if (android.os.Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
+                                        val conflict = if (apk.installable) runCatching { client.analyze(run.id) }.getOrNull()?.conflict else null
+                                        message = "Saved to Downloads/Brawl SSR: ${apk.displayName}"
+                                        if (!apk.installable) {
+                                            message = "AAB saved to Downloads/Brawl SSR: ${apk.displayName}. Upload it to the Play Console; AABs cannot be installed directly."
+                                        } else if (conflict != null) {
+                                            message = "Saved to Downloads/Brawl SSR: ${apk.displayName}\n\n⚠ $conflict"
+                                        } else if (android.os.Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
                                             context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")))
-                                            message = "Allow install unknown apps, then tap Download APK again."
+                                            message = "Allow install unknown apps, then tap Download again."
                                         } else {
                                             context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(apk.uri, "application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
                                         }
@@ -394,7 +480,7 @@ private fun BuilderScreen() {
 }
 
 @Composable
-private fun BuildHistoryCard(run: BuildRun, downloading: Boolean, onLogs: () -> Unit, onDownload: () -> Unit) {
+private fun BuildHistoryCard(run: BuildRun, downloading: Boolean, onLogs: () -> Unit, onDetails: () -> Unit, onDownload: () -> Unit) {
     val done = run.status == "completed"
     val success = run.conclusion == "success"
     val state = if (success) "SUCCESS" else if (done) "FAILED" else run.status.uppercase()
@@ -404,6 +490,8 @@ private fun BuildHistoryCard(run: BuildRun, downloading: Boolean, onLogs: () -> 
             Column(Modifier.weight(1f)) {
                 Text("Build #${run.number}", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                 Text(run.title, color = Muted, fontSize = 11.sp)
+                val taskLabel = runCatching { BuildTask.valueOf(run.task).label }.getOrDefault("Debug APK")
+                Text("$taskLabel · ${run.sourceRepo} @ ${run.sourceRef}", color = Muted, fontSize = 10.sp)
             }
             Surface(color = stateColor.copy(alpha = 0.13f), shape = RoundedCornerShape(50)) {
                 Text(state, Modifier.padding(horizontal = 10.dp, vertical = 6.dp), color = stateColor, fontSize = 9.sp, fontWeight = FontWeight.Bold)
@@ -420,19 +508,24 @@ private fun BuildHistoryCard(run: BuildRun, downloading: Boolean, onLogs: () -> 
                 Spacer(Modifier.width(5.dp))
                 Text("Logs", fontSize = 11.sp, color = Color.White)
             }
+            OutlinedButton(onClick = onDetails, enabled = success, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)) {
+                Icon(Icons.Default.Info, null, modifier = Modifier.size(14.dp), tint = Accent)
+                Spacer(Modifier.width(5.dp))
+                Text("Details", fontSize = 11.sp, color = Color.White)
+            }
             Button(onClick = onDownload, enabled = success && !downloading, modifier = Modifier.weight(1.35f), shape = RoundedCornerShape(10.dp),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink, disabledContainerColor = Color(0xFF34373E), disabledContentColor = Muted)) {
                 if (downloading) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = Ink) else Icon(Icons.Default.Download, null, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(5.dp))
-                Text(if (downloading) "Saving…" else "Download APK", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text(if (downloading) "Saving…" else "Download", fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
 }
 
 @Composable
-private fun SectionCard(title: String, subtitle: String, content: @Composable ColumnScope.() -> Unit) {
+internal fun SectionCard(title: String, subtitle: String, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(17.dp)).padding(15.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(title, color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
         Text(subtitle, color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
@@ -478,7 +571,7 @@ private fun loadHistory(raw: String): List<BuildRun> = try {
     buildList {
         for (i in 0 until array.length()) {
             val o = array.getJSONObject(i)
-            add(BuildRun(o.optString("id"), o.optInt("number"), o.optString("title"), o.optString("status"), o.optString("conclusion").takeIf { it != "null" && it.isNotBlank() }, o.optString("createdAt"), o.optString("updatedAt"), o.optString("sourceRepo"), o.optString("sourceRef")))
+            add(BuildRun(o.optString("id"), o.optInt("number"), o.optString("title"), o.optString("status"), o.optString("conclusion").takeIf { it != "null" && it.isNotBlank() }, o.optString("createdAt"), o.optString("updatedAt"), o.optString("sourceRepo"), o.optString("sourceRef"), o.optString("task").ifBlank { BuildTask.DEBUG_APK.name }))
         }
     }
 } catch (_: Exception) { emptyList() }
@@ -486,7 +579,7 @@ private fun loadHistory(raw: String): List<BuildRun> = try {
 private fun encodeHistory(runs: List<BuildRun>): String {
     val array = JSONArray()
     runs.forEach { r ->
-        array.put(JSONObject().put("id", r.id).put("number", r.number).put("title", r.title).put("status", r.status).put("conclusion", r.conclusion).put("createdAt", r.createdAt).put("updatedAt", r.updatedAt).put("sourceRepo", r.sourceRepo).put("sourceRef", r.sourceRef))
+        array.put(JSONObject().put("id", r.id).put("number", r.number).put("title", r.title).put("status", r.status).put("conclusion", r.conclusion).put("createdAt", r.createdAt).put("updatedAt", r.updatedAt).put("sourceRepo", r.sourceRepo).put("sourceRef", r.sourceRef).put("task", r.task))
     }
     return array.toString()
 }
