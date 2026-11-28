@@ -622,7 +622,7 @@ private fun formatDate(value: String): String = try {
     SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()).format(input.parse(value.substringBefore('.').removeSuffix("Z")) ?: Date())
 } catch (_: Exception) { value.take(10) }
 
-private fun loadHistory(raw: String): List<BuildRun> = try {
+internal fun loadHistory(raw: String): List<BuildRun> = try {
     val array = JSONArray(raw)
     buildList {
         for (i in 0 until array.length()) {
@@ -632,7 +632,7 @@ private fun loadHistory(raw: String): List<BuildRun> = try {
     }
 } catch (_: Exception) { emptyList() }
 
-private fun encodeHistory(runs: List<BuildRun>): String {
+internal fun encodeHistory(runs: List<BuildRun>): String {
     val array = JSONArray()
     runs.forEach { r ->
         array.put(JSONObject().put("id", r.id).put("number", r.number).put("title", r.title).put("status", r.status).put("conclusion", r.conclusion).put("createdAt", r.createdAt).put("updatedAt", r.updatedAt).put("sourceRepo", r.sourceRepo).put("sourceRef", r.sourceRef).put("task", r.task))

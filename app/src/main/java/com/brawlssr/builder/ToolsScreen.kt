@@ -164,6 +164,61 @@ internal fun ToolsTab(
             }
         }
 
+        val autoStore = remember { AutoBuildStore(context) }
+        var rules by remember { mutableStateOf(autoStore.list()) }
+        var ruleRepo by remember { mutableStateOf("") }
+        var ruleBranch by remember { mutableStateOf("main") }
+        var ruleTask by remember { mutableStateOf(BuildTask.DEBUG_APK) }
+        var ruleInterval by remember { mutableStateOf(60) }
+        var ruleOnChange by remember { mutableStateOf(true) }
+        var ruleProfile by remember { mutableStateOf<String?>(null) }
+        val intervals = listOf(15, 30, 60, 360, 1440)
+        fun intervalLabel(m: Int) = if (m < 60) "$m min" else if (m < 1440) "${m / 60} h" else "${m / 1440} day"
+        SectionCard("AUTOMATIC BUILDS", "Builds a GitHub repository in the background. \"On new commits\" checks for pushes (polling, not instant); otherwise it builds on a schedule. Android runs background work roughly every 15+ minutes and may delay it in battery saver or Doze. Needs the build tools installed and a saved GitHub token for private repos. Only one build runs at a time.") {
+            if (rules.isEmpty()) Text("No automatic builds yet.", color = Muted, fontSize = 12.sp)
+            rules.forEach { r ->
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("${r.repo} @ ${r.branch}  ·  ${r.task.label}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text((if (r.onlyOnChange) "On new commits" else "Every ${intervalLabel(r.intervalMinutes)}") + (if (r.enabled) "" else "  ·  paused") + (if (r.lastStatus.isNotBlank()) "\n${r.lastStatus}" else ""), color = Muted, fontSize = 10.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = { AutoBuildScheduler.runNow(context, r.id); onMessage("Build requested. It starts when Android allows background work; watch the History tab.") }, shape = RoundedCornerShape(10.dp)) { Text("Run now", color = Accent, fontSize = 11.sp) }
+                        OutlinedButton(onClick = { autoStore.update(r.copy(enabled = !r.enabled)); rules = autoStore.list(); AutoBuildScheduler.sync(context) }, shape = RoundedCornerShape(10.dp)) { Text(if (r.enabled) "Pause" else "Resume", color = Color.White, fontSize = 11.sp) }
+                        TextButton(onClick = { autoStore.remove(r.id); rules = autoStore.list(); AutoBuildScheduler.sync(context) }) { Text("Delete", color = Color(0xFFFF8585), fontSize = 11.sp) }
+                    }
+                }
+            }
+            ToolField("Repository (owner/name)", ruleRepo, { ruleRepo = it })
+            ToolField("Branch", ruleBranch, { ruleBranch = it })
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = { ruleTask = BuildTask.values()[(ruleTask.ordinal + 1) % BuildTask.values().size] }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) { Text(ruleTask.label, color = Color.White, fontSize = 11.sp) }
+                OutlinedButton(onClick = { ruleOnChange = !ruleOnChange }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) { Text(if (ruleOnChange) "On new commits" else "On schedule", color = Color.White, fontSize = 11.sp) }
+                OutlinedButton(onClick = { ruleInterval = intervals[(intervals.indexOf(ruleInterval) + 1) % intervals.size] }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) { Text(intervalLabel(ruleInterval), color = Color.White, fontSize = 11.sp) }
+            }
+            if (ruleTask.releaseLike && profiles.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = {
+                        val ids = listOf<String?>(null) + profiles.map { it.id }
+                        ruleProfile = ids[(ids.indexOf(ruleProfile) + 1) % ids.size]
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp)
+                ) { Text("Sign with: " + (profiles.firstOrNull { it.id == ruleProfile }?.name ?: "none (unsigned)"), color = Color.White, fontSize = 11.sp) }
+            }
+            Button(
+                enabled = ruleRepo.contains("/") && ruleRepo.trim().length > 3,
+                onClick = {
+                    autoStore.add(AutoBuildStore.newRule(ruleRepo.trim().removePrefix("https://github.com/").trimEnd('/'), ruleBranch, ruleTask, if (ruleTask.releaseLike) ruleProfile else null, ruleInterval, ruleOnChange))
+                    rules = autoStore.list()
+                    AutoBuildScheduler.sync(context)
+                    ruleRepo = ""
+                    onMessage("Automatic build added.")
+                },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink)
+            ) { Text("Add automatic build", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+        }
+
         var apiKey by remember { mutableStateOf("") }
         var hasKey by remember { mutableStateOf(!secureStore.get("anthropic_key").isNullOrBlank()) }
         SectionCard("AI ASSISTANT (OPTIONAL)", "Failed builds get an \"Ask AI\" button in History. It uses your own Anthropic API key, stored encrypted on this phone. Only the end of the build log is sent, with tokens removed. " + if (hasKey) "A key is saved." else "No key saved.") {

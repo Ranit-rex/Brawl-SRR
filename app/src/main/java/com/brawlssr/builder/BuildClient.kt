@@ -190,6 +190,7 @@ class BuildClient(private val context: Context) {
 
     private suspend fun startWithInput(openInput: () -> InputStream?, filename: String, number: Int, options: BuildOptions, onLog: (String) -> Unit): BuildRun =
         withContext(Dispatchers.IO) {
+            check(BuildGate.running.compareAndSet(false, true)) { "Another build is already running. Wait for it to finish." }
             val id = UUID.randomUUID().toString()
             val wakeLock = (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BrawlSSR:LocalBuild")
@@ -446,6 +447,7 @@ class BuildClient(private val context: Context) {
             } finally {
                 runCatching { workingProject?.deleteRecursively() }
                 if (wakeLock.isHeld) wakeLock.release()
+                BuildGate.running.set(false)
             }
             runCatching { BuildNotifier.notifyFinished(context, number, conclusion == "success", filename) }
             BuildRun(id, number, filename, "completed", conclusion, now, timestamp(), options.sourceRepo, options.sourceRef, options.task.name)

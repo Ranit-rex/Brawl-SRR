@@ -76,6 +76,13 @@ class GitHubClient(private val token: String) {
         List(array.length()) { array.getJSONObject(it).optString("name") }
     }
 
+    suspend fun latestSha(fullName: String, branch: String): String = withContext(Dispatchers.IO) {
+        val ref = URLEncoder.encode(branch, "UTF-8")
+        val array = JSONArray(get("https://api.github.com/repos/$fullName/commits?sha=$ref&per_page=1"))
+        if (array.length() == 0) error("No commits found on $fullName@$branch.")
+        array.getJSONObject(0).optString("sha")
+    }
+
     suspend fun listCommits(fullName: String, branch: String, limit: Int = 20): List<GitHubCommit> =
         withContext(Dispatchers.IO) {
             val ref = URLEncoder.encode(branch, "UTF-8")
