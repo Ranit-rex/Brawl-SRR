@@ -484,12 +484,18 @@ class ToolchainManager(private val context: Context) {
         .readTimeout(15, TimeUnit.MINUTES).callTimeout(20, TimeUnit.MINUTES).build()
 
     fun sdkDir() = sdk
-    fun javaHome(): File = findNamed(jdk, "java")?.parentFile?.parentFile
-        ?: error("Android JDK 17 is not installed.")
+    private fun findJdkHome(): File? = findNamed(jdk, "java")
+        ?.parentFile?.parentFile
+        ?.takeIf { home ->
+            File(home, "bin/java").isFile &&
+                File(home, "lib/modules").isFile
+        }
+    fun javaHome(): File = findJdkHome()
+        ?: error("Android JDK 17 is incomplete: bin/java or lib/modules is missing. Reinstall Build Tools.")
     fun isInstalled(): Boolean =
         File(sdk, "build-tools/34.0.4/aapt2").isFile &&
         File(sdk, "platforms/android-35/android.jar").isFile &&
-        findNamed(jdk, "java")?.isFile == true
+        findJdkHome() != null
 
     suspend fun install(progress: (String) -> Unit) = withContext(Dispatchers.IO) {
         if (Build.SUPPORTED_ABIS.none { it == "arm64-v8a" }) {
@@ -503,15 +509,31 @@ class ToolchainManager(private val context: Context) {
         val marker = File(base, ".ready")
         if (isInstalled()) { marker.writeText("ready"); progress("Local toolchain already installed."); return@withContext }
         progress("Preparing local Android build tools (about 300 MB download)…")
-        if (findNamed(jdk, "java") == null) {
+        // A previous installer version accepted a JDK containing bin/java even
+        // when the core module image (lib/modules) was absent. Such a toolchain
+        // cannot compile Kotlin/Gradle scripts. Remove it and perform a clean install.
+        if (findJdkHome() == null) {
+            if (jdk.exists()) {
+                progress("Removing incomplete JDK installation before reinstalling…")
+                jdk.deleteRecursively()
+            }
             val jdkArchive = File(base, "jdk17.tar.gz")
-            download("https://github.com/MobileStudio-AndroidIDE/MobileStudio_AndroidIDE/releases/download/MobileStudio-JDK17-Android-ARM64/jdk17-android-arm64-complete.tar.gz",                jdkArchive, "OpenJDK 17 for Android ARM64", progress,
-                "8190a45776f4adbf15c266bd1a8af6a881339b8cc2a9e782f4e72c79390aa4df")
+            if (jdkArchive.exists()) jdkArchive.delete()
+            download(
+                "https://github.com/MobileStudio-AndroidIDE/MobileStudio_AndroidIDE/releases/download/MobileStudio-JDK17-Android-ARM64/jdk17-android-arm64-complete.tar.gz",
+                jdkArchive,
+                "OpenJDK 17 for Android ARM64",
+                progress,
+                "8190a45776f4adbf15c266bd1a8af6a881339b8cc2a9e782f4e72c79390aa4df"
+            )
             extract(jdkArchive, jdk, "gzip")
             jdkArchive.delete()
-            if (findNamed(jdk, "java") == null) error("JDK archive did not contain bin/java.")
+            if (findJdkHome() == null) {
+                error("JDK installation is incomplete: the archive must contain bin/java and lib/modules. Reinstall failed.")
+            }
+            progress("Verified OpenJDK 17: bin/java and lib/modules are present.")
         } else {
-            progress("Already installed: OpenJDK 17 for Android ARM64")
+            progress("Already installed: verified OpenJDK 17 for Android ARM64")
         }
 
         if (!sdk.exists()) {
@@ -570,7 +592,7 @@ class ToolchainManager(private val context: Context) {
         val missing = buildList {
             if (!File(sdk, "platforms/android-35/android.jar").isFile) add("Android API 35 (platforms/android-35/android.jar)")
             if (!File(sdk, "build-tools/34.0.4/aapt2").isFile) add("ARM64 Build Tools 34.0.4 (build-tools/34.0.4/aapt2)")
-            if (findNamed(jdk, "java")?.isFile != true) add("JDK 17")
+            if (findJdkHome() == null) add("JDK 17 (bin/java and lib/modules)")
         }
         if (missing.isNotEmpty()) error("Toolchain setup incomplete. Missing: ${missing.joinToString()}. Extracted files: " +
             "android.jar=${findNamed(sdk, "android.jar")?.absolutePath ?: "not found"}; " +
