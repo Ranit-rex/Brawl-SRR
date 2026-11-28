@@ -24,6 +24,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -60,6 +62,7 @@ private fun BuilderScreen() {
     val prefs = remember { context.getSharedPreferences("local_build_history", 0) }
     val client = remember { BuildClient(context) }
     val handler = remember { Handler(Looper.getMainLooper()) }
+    val clipboardManager = LocalClipboardManager.current
     var selectedFile by remember { mutableStateOf<Uri?>(null) }
     var selectedName by remember { mutableStateOf("") }
     var repositoryUrl by remember { mutableStateOf("") }
@@ -372,7 +375,16 @@ private fun BuilderScreen() {
         AlertDialog(onDismissRequest = { logsText = null }, containerColor = Panel,
             title = { Text(logTitle, color = Color.White, fontWeight = FontWeight.SemiBold) },
             text = { Text(text, color = Color(0xFFD7D9DE), fontSize = 11.sp, lineHeight = 15.sp, modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) },
-            confirmButton = { TextButton(onClick = { logsText = null }) { Text("Close", color = Accent) } })
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { clipboardManager.setText(AnnotatedString(text)) }) {
+                        Icon(Icons.Default.ContentCopy, null, tint = Accent, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Copy logs", color = Accent)
+                    }
+                    TextButton(onClick = { logsText = null }) { Text("Close", color = Accent) }
+                }
+            })
     }
     message?.let { msg ->
         AlertDialog(onDismissRequest = { message = null }, containerColor = Panel,
