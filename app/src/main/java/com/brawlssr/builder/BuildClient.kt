@@ -187,7 +187,7 @@ class BuildClient(private val context: Context) {
                 val command = listOf(
                     "/system/bin/linker64",
                     java.absolutePath,
-                    "-classpath", wrapperJar.absolutePath,
+                    "-cp", wrapperJar.absolutePath,
                     "org.gradle.wrapper.GradleWrapperMain",
                     "--no-daemon", "--stacktrace", "--init-script", initScript.absolutePath, "assembleDebug",
                     "-Pandroid.aapt2FromMavenOverride=${aapt2.absolutePath}"
@@ -464,7 +464,7 @@ class ToolchainManager(private val context: Context) {
         val command = listOf(
             "/system/bin/linker64",
             java.absolutePath,
-            "-classpath", classpath,
+            "-cp", classpath,
             "com.android.sdklib.tool.sdkmanager.SdkManagerCli"
         ) + args
         val process = ProcessBuilder(command)
