@@ -278,8 +278,8 @@ class ToolchainManager(private val context: Context) {
     fun javaHome(): File = findNamed(jdk, "java")?.parentFile?.parentFile
         ?: error("Android JDK 17 is not installed.")
     fun isInstalled(): Boolean =
-        File(sdk, "build-tools/34.0.4/aapt2").exists() &&
-        File(sdk, "platforms/android-35/android.jar").exists() &&
+        File(sdk, "build-tools/34.0.4/aapt2").isFile &&
+        File(sdk, "platforms/android-35/android.jar").isFile &&
         findNamed(jdk, "java")?.isFile == true
 
     suspend fun install(progress: (String) -> Unit) = withContext(Dispatchers.IO) {
@@ -296,8 +296,7 @@ class ToolchainManager(private val context: Context) {
         progress("Preparing local Android build tools (about 300 MB download)…")
         if (findNamed(jdk, "java") == null) {
             val jdkArchive = File(base, "jdk17.tar.gz")
-            download("https://github.com/MobileStudio-AndroidIDE/MobileStudio_AndroidIDE/releases/download/MobileStudio-JDK17-Android-ARM64/jdk17-android-arm64-complete.tar.gz",
-                jdkArchive, "OpenJDK 17 for Android ARM64", progress,
+            download("https://github.com/MobileStudio-AndroidIDE/MobileStudio_AndroidIDE/releases/download/MobileStudio-JDK17-Android-ARM64/jdk17-android-arm64-complete.tar.gz",                jdkArchive, "OpenJDK 17 for Android ARM64", progress,
                 "8190a45776f4adbf15c266bd1a8af6a881339b8cc2a9e782f4e72c79390aa4df")
             extract(jdkArchive, jdk, "gzip")
             jdkArchive.delete()
@@ -358,7 +357,15 @@ class ToolchainManager(private val context: Context) {
         } else {
             progress("Already installed: Android SDK Platform 35")
         }
-        if (!isInstalled()) error("Toolchain setup finished, but Android API 35 or ARM64 build-tools are missing.")
+        normalizeSdkPackageLayout(progress)
+        val missing = buildList {
+            if (!File(sdk, "platforms/android-35/android.jar").isFile) add("Android API 35 (platforms/android-35/android.jar)")
+            if (!File(sdk, "build-tools/34.0.4/aapt2").isFile) add("ARM64 Build Tools 34.0.4 (build-tools/34.0.4/aapt2)")
+            if (findNamed(jdk, "java")?.isFile != true) add("JDK 17")
+        }
+        if (missing.isNotEmpty()) error("Toolchain setup incomplete. Missing: ${missing.joinToString()}. Extracted files: " +
+            "android.jar=${findNamed(sdk, "android.jar")?.absolutePath ?: "not found"}; " +
+            "aapt2=${findNamed(sdk, "aapt2")?.absolutePath ?: "not found"}")
         marker.writeText("ready")
         progress("LOCAL BUILD ENGINE READY — builds now compile on this phone.")
     }
@@ -481,6 +488,41 @@ class ToolchainManager(private val context: Context) {
                     target.setReadable(true, false)
                 }
                 zip.closeEntry()
+            }
+        }
+    }
+
+    private fun normalizeSdkPackageLayout(progress: (String) -> Unit) {
+        val expectedPlatform = File(sdk, "platforms/android-35")
+        val androidJar = findNamed(sdk, "android.jar")
+        if (!File(expectedPlatform, "android.jar").isFile && androidJar != null) {
+            var source = androidJar.parentFile
+            while (source?.parentFile != null && source.name != "android-35") source = source.parentFile
+            source = source ?: androidJar.parentFile
+            expectedPlatform.parentFile?.mkdirs()
+            if (source != null && source != expectedPlatform) {
+                if (expectedPlatform.exists()) expectedPlatform.deleteRecursively()
+                if (!source.renameTo(expectedPlatform)) {
+                    source.copyRecursively(expectedPlatform, overwrite = true)
+                }
+                progress("Normalized Android API 35 package into platforms/android-35/")
+            }
+        }
+
+        val expectedBuildTools = File(sdk, "build-tools/34.0.4")
+        val expectedAapt2 = File(expectedBuildTools, "aapt2")
+        val aapt2 = findNamed(sdk, "aapt2")
+        if (!expectedAapt2.isFile && aapt2 != null) {
+            var source = aapt2.parentFile
+            while (source?.parentFile != null && source.name != "34.0.4") source = source.parentFile
+            source = source ?: aapt2.parentFile
+            expectedBuildTools.parentFile?.mkdirs()
+            if (source != null && source != expectedBuildTools) {
+                if (expectedBuildTools.exists()) expectedBuildTools.deleteRecursively()
+                if (!source.renameTo(expectedBuildTools)) {
+                    source.copyRecursively(expectedBuildTools, overwrite = true)
+                }
+                progress("Normalized ARM64 Build Tools into build-tools/34.0.4/")
             }
         }
     }
