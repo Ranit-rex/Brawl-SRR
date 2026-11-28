@@ -23,6 +23,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 data class BuildRun(
@@ -214,7 +215,8 @@ class ToolchainManager(context: Context) {
         progress("Preparing local Android build tools (about 300 MB download)…")
         val jdkArchive = File(base, "jdk17.tar.gz")
         download("https://github.com/MobileStudio-AndroidIDE/MobileStudio_AndroidIDE/releases/download/MobileStudio-JDK17-Android-ARM64/jdk17-android-arm64-complete.tar.gz",
-            jdkArchive, "OpenJDK 17 for Android ARM64", progress)
+            jdkArchive, "OpenJDK 17 for Android ARM64", progress,
+            "8190a45776f4adbf15c266bd1a8af6a881339b8cc2a9e782f4e72c79390aa4df")
         extract(jdkArchive, jdk, "gzip")
         jdkArchive.delete()
         if (findNamed(jdk, "java") == null) error("JDK archive did not contain bin/java.")
@@ -224,8 +226,12 @@ class ToolchainManager(context: Context) {
             sdkArchive, "Android SDK base", progress)
         extract(sdkArchive, base, "xz")
         sdkArchive.delete()
-        val nestedSdk = File(base, "android-sdk")
-        if (nestedSdk.exists() && nestedSdk != sdk) nestedSdk.copyRecursively(sdk, overwrite = true)
+        if (!sdk.exists()) {
+            sdk.mkdirs()
+            base.listFiles()?.filter { it != sdk && it != jdk && it.name != ".ready" }?.forEach { item ->
+                item.renameTo(File(sdk, item.name))
+            }
+        }
 
         val toolsArchive = File(base, "cmdline-tools.tar.xz")
         download("https://github.com/AndroidIDEOfficial/androidide-tools/releases/download/sdk/cmdline-tools.tar.xz",
@@ -250,13 +256,13 @@ class ToolchainManager(context: Context) {
         val javaHome = javaHome()
         progress("Installing Android API 35 platform locally…")
         runTool(sdkManager, javaHome, listOf("--sdk_root=${sdk.absolutePath}", "--licenses"), progress, acceptLicenses = true)
-        runTool(sdkManager, javaHome, listOf("--sdk_root=${sdk.absolutePath}", "platforms;android-35", "platform-tools"), progress)
+        runTool(sdkManager, javaHome, listOf("--sdk_root=${sdk.absolutePath}", "platforms;android-35"), progress)
         if (!isInstalled()) error("Toolchain setup finished, but Android API 35 or ARM64 build-tools are missing.")
         marker.writeText("ready")
         progress("LOCAL BUILD ENGINE READY — builds now compile on this phone.")
     }
 
-    private fun download(url: String, file: File, label: String, progress: (String) -> Unit) {
+    private fun download(url: String, file: File, label: String, progress: (String) -> Unit, expectedSha256: String? = null) {
         if (file.exists() && file.length() > 1_000_000) return
         progress("Downloading $label…")
         val request = Request.Builder().url(url).build()
@@ -277,6 +283,18 @@ class ToolchainManager(context: Context) {
                 }
             }
             if (file.exists()) file.delete()
+            if (expectedSha256 != null) {
+                val digest = MessageDigest.getInstance("SHA-256")
+                temp.inputStream().use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) { val n = input.read(buffer); if (n < 0) break; digest.update(buffer, 0, n) }
+                }
+                val actual = digest.digest().joinToString("") { "%02x".format(it) }
+                if (!actual.equals(expectedSha256, ignoreCase = true)) {
+                    temp.delete()
+                    error("Security check failed for $label (SHA-256 mismatch).")
+                }
+            }
             if (!temp.renameTo(file)) error("Could not store $label.")
         }
     }
