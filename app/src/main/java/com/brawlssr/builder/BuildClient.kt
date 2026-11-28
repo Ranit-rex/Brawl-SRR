@@ -70,7 +70,10 @@ data class BuildOptions(
     val task: BuildTask = BuildTask.DEBUG_APK,
     val signing: SigningProfile? = null,
     val sourceRepo: String = "Local project ZIP",
-    val sourceRef: String = "device"
+    val sourceRef: String = "device",
+    /** Persistent workspace project to build in place (not deleted afterwards). */
+    val workspace: File? = null,
+    val cleanFirst: Boolean = false
 )
 
 data class DownloadedApk(val uri: Uri, val displayName: String, val installable: Boolean = true)
@@ -162,6 +165,9 @@ class BuildClient(private val context: Context) {
     suspend fun start(file: File, filename: String, number: Int, options: BuildOptions = BuildOptions(), onLog: (String) -> Unit): BuildRun =
         startWithInput({ file.inputStream() }, filename, number, options, onLog)
 
+    suspend fun start(openInput: () -> InputStream?, filename: String, number: Int, options: BuildOptions = BuildOptions(), onLog: (String) -> Unit): BuildRun =
+        startWithInput(openInput, filename, number, options, onLog)
+
     private fun recommendedHeapMb(): Int {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
         val info = android.app.ActivityManager.MemoryInfo()
@@ -199,27 +205,16 @@ class BuildClient(private val context: Context) {
             try {
                 val toolchain = ToolchainManager(context)
                 if (!toolchain.isInstalled()) error("Local build tools are not installed. Tap Install Build Tools first.")
-                val projectDir = File(projects, id)
-                workingProject = projectDir
+                val projectDir = options.workspace ?: File(projects, id)
+                if (options.workspace == null) workingProject = projectDir
                 projectDir.mkdirs()
                 log("BRAWL SSR — ON-DEVICE BUILD (${options.task.label})")
-                log("Extracting project ZIP on this phone…")
-                openInput()?.use { input ->
-                    java.util.zip.ZipInputStream(BufferedInputStream(input)).use { zip ->
-                        while (true) {
-                            val entry = zip.nextEntry ?: break
-                            val out = File(projectDir, entry.name)
-                            val base = projectDir.canonicalPath + File.separator
-                            if (!out.canonicalPath.startsWith(base)) error("Unsafe ZIP path rejected.")
-                            if (entry.isDirectory) out.mkdirs() else {
-                                out.parentFile?.mkdirs()
-                                FileOutputStream(out).use { zip.copyTo(it) }
-                                if (entry.name.endsWith("gradlew")) out.setExecutable(true, false)
-                            }
-                            zip.closeEntry()
-                        }
-                    }
-                } ?: error("Could not read selected ZIP file.")
+                if (options.workspace == null) {
+                    log("Extracting project ZIP on this phone…")
+                    extractProjectZip(openInput, projectDir)
+                } else {
+                    log("Building workspace project in place: ${projectDir.name}")
+                }
                 val settingsFile = safeWalkFiles(projectDir, 6).firstOrNull {
                     it.isFile && (it.name == "settings.gradle" || it.name == "settings.gradle.kts")
                 } ?: error("No Gradle project found. ZIP must contain settings.gradle or settings.gradle.kts.")
@@ -380,7 +375,8 @@ class BuildClient(private val context: Context) {
                     "--no-daemon",
                     "--stacktrace",
                     "--init-script", initScript.absolutePath,
-                    "-Dorg.gradle.daemon=false",
+                    "-Dorg.gradle.daemon=false"
+                ) + (if (options.cleanFirst) listOf("clean") else emptyList()) + listOf(
                     options.task.gradleTask,
                     "-Pandroid.aapt2FromMavenOverride=${aapt2.absolutePath}"
                 )
@@ -454,6 +450,85 @@ class BuildClient(private val context: Context) {
             runCatching { BuildNotifier.notifyFinished(context, number, conclusion == "success", filename) }
             BuildRun(id, number, filename, "completed", conclusion, now, timestamp(), options.sourceRepo, options.sourceRef, options.task.name)
         }
+
+    private fun extractProjectZip(openInput: () -> InputStream?, projectDir: File) {
+        openInput()?.use { input ->
+            java.util.zip.ZipInputStream(BufferedInputStream(input)).use { zip ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    val out = File(projectDir, entry.name)
+                    val base = projectDir.canonicalPath + File.separator
+                    if (!out.canonicalPath.startsWith(base)) error("Unsafe ZIP path rejected.")
+                    if (entry.isDirectory) out.mkdirs() else {
+                        out.parentFile?.mkdirs()
+                        FileOutputStream(out).use { zip.copyTo(it) }
+                        if (entry.name.endsWith("gradlew")) out.setExecutable(true, false)
+                    }
+                    zip.closeEntry()
+                }
+            }
+        } ?: error("Could not read selected ZIP file.")
+    }
+
+    // ---- Persistent workspace projects (file browser / editor / version bump) ----
+
+    private val workspaceRoot get() = File(root, "workspace").apply { mkdirs() }
+
+    fun listProjects(): List<File> =
+        workspaceRoot.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name.lowercase() }.orEmpty()
+
+    fun deleteProject(project: File) {
+        if (project.parentFile?.canonicalPath == workspaceRoot.canonicalPath) project.deleteRecursively()
+    }
+
+    /** Imports a ZIP as an editable workspace project. A single top-level folder (GitHub zipballs) is flattened. */
+    suspend fun importToWorkspace(openInput: () -> InputStream?, name: String): File = withContext(Dispatchers.IO) {
+        val safeName = name.removeSuffix(".zip").filter { it.isLetterOrDigit() || it == '-' || it == '_' || it == '.' }.ifBlank { "project" }
+        var target = File(workspaceRoot, safeName)
+        var n = 2
+        while (target.exists()) { target = File(workspaceRoot, "$safeName-$n"); n++ }
+        val staging = File(workspaceRoot, ".import-${System.currentTimeMillis()}")
+        try {
+            staging.mkdirs()
+            extractProjectZip(openInput, staging)
+            val top = staging.listFiles().orEmpty()
+            val source = if (top.size == 1 && top[0].isDirectory) top[0] else staging
+            if (!source.renameTo(target)) {
+                source.copyRecursively(target, overwrite = true)
+            }
+        } finally {
+            staging.deleteRecursively()
+        }
+        File(target, "gradlew").takeIf { it.isFile }?.setExecutable(true, false)
+        target
+    }
+
+    /** Increments versionCode (and a trailing number in versionName) in the app module's Gradle file. Returns a summary. */
+    suspend fun bumpVersion(project: File): String = withContext(Dispatchers.IO) {
+        val file = safeWalkFiles(project, 4).firstOrNull {
+            it.isFile && (it.name == "build.gradle" || it.name == "build.gradle.kts") && it.readText().contains("versionCode")
+        } ?: error("No build file with versionCode found.")
+        var text = file.readText()
+        val codeRegex = Regex("""versionCode(\s*=\s*|\s+)(\d+)""")
+        val match = codeRegex.find(text) ?: error("versionCode is not a plain number in ${file.name}.")
+        val oldCode = match.groupValues[2].toLong()
+        text = text.replaceRange(match.range, "versionCode${match.groupValues[1]}${oldCode + 1}")
+        val nameRegex = Regex("""versionName(\s*=\s*|\s+)(["'])([^"']*?)(\d+)(["'])""")
+        nameRegex.find(text)?.let { m ->
+            val bumped = m.groupValues[4].toLong() + 1
+            text = text.replaceRange(m.range, "versionName${m.groupValues[1]}${m.groupValues[2]}${m.groupValues[3]}$bumped${m.groupValues[5]}")
+        }
+        file.writeText(text)
+        "versionCode $oldCode → ${oldCode + 1} in ${file.name}"
+    }
+
+    /** Reads a text file for the editor; refuses binaries and very large files. */
+    fun readTextFile(file: File): String {
+        if (file.length() > 512 * 1024) error("File is larger than 512 KB; not opened in the editor.")
+        val bytes = file.readBytes()
+        if (bytes.any { it == 0.toByte() }) error("This looks like a binary file.")
+        return bytes.toString(Charsets.UTF_8)
+    }
 
     /** Reads the saved APK/AAB for a finished build, if it still exists. */
     fun artifactFile(id: String): File? =

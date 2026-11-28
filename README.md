@@ -30,10 +30,11 @@ Toolchain files, Gradle caches, build logs, history and generated APKs are store
 - **APK analyzer** (History → Details): package, version, SDK levels, permissions, signature type.
 - **Backup & restore**: history, logs and APK/AAB files to a ZIP in `Downloads/Brawl SSR`.
 - **Build notifications** when a build finishes.
+- **Projects tab**: import a ZIP/GitHub download as an editable project, browse files, edit text files (including `AndroidManifest.xml`), bump `versionCode`/`versionName` automatically, and build the project in place. Optional `clean` before the build.
 
 ## Not implemented yet
 
-Code editor/terminal, AI assistant, cloud builds, scheduled and push-triggered builds, Play Store publishing and subscriptions are roadmap items that need their own backend or large UI work.
+Terminal, AI assistant, cloud builds, scheduled and push-triggered builds, icon/splash generator, Play Store publishing and subscriptions. These need a backend, accounts or background-execution work and are still roadmap items.
 
 ## Requirements and limitations
 

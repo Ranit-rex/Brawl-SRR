@@ -74,6 +74,8 @@ private fun BuilderScreen() {
     var githubToken by remember { mutableStateOf(secure.get("github_token").orEmpty()) }
     var signingProfiles by remember { mutableStateOf(signingManager.list()) }
     var selectedTask by remember { mutableStateOf(BuildTask.DEBUG_APK) }
+    var workspaceProject by remember { mutableStateOf<File?>(null) }
+    var cleanFirst by remember { mutableStateOf(false) }
     var selectedProfileId by remember { mutableStateOf<String?>(null) }
     var sourceRepoLabel by remember { mutableStateOf("Local project ZIP") }
     var sourceRefLabel by remember { mutableStateOf("device") }
@@ -134,11 +136,11 @@ private fun BuilderScreen() {
             }
 
             Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(14.dp)).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf("Build", "History", "Tools").forEach { tab ->
+                listOf("Build", "Projects", "History", "Tools").forEach { tab ->
                     val selected = selectedTab == tab
                     Surface(Modifier.weight(1f).clickable { selectedTab = tab }, color = if (selected) Accent else Color.Transparent, shape = RoundedCornerShape(11.dp)) {
                         Row(Modifier.padding(vertical = 11.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                            Icon(when (tab) { "Build" -> Icons.Default.Build; "History" -> Icons.Default.History; else -> Icons.Default.Settings }, null, tint = if (selected) Ink else Muted, modifier = Modifier.size(16.dp))
+                            Icon(when (tab) { "Build" -> Icons.Default.Build; "Projects" -> Icons.Default.FolderOpen; "History" -> Icons.Default.History; else -> Icons.Default.Settings }, null, tint = if (selected) Ink else Muted, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(7.dp))
                             Text(tab, color = if (selected) Ink else Muted, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                             if (tab == "History" && history.isNotEmpty()) Text(" ${history.size}", color = if (selected) Ink else Accent, fontSize = 10.sp)
@@ -310,6 +312,15 @@ private fun BuilderScreen() {
                             }
                         }
                     }
+                    TextButton(onClick = { cleanFirst = !cleanFirst }) {
+                        Text(if (cleanFirst) "☑ Run clean first" else "☐ Run clean first", color = Accent, fontSize = 12.sp)
+                    }
+                    workspaceProject?.let { wp ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Building editable project: ${wp.name}", color = Accent, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { workspaceProject = null }) { Text("Use ZIP/GitHub instead", color = Muted, fontSize = 11.sp) }
+                        }
+                    }
                     if (selectedTask.releaseLike) {
                         if (signingProfiles.isEmpty()) {
                             Text("No signing profile yet. Open Tools → Signing to create or import one; otherwise the release output is unsigned.", color = Color(0xFFFFC66D), fontSize = 11.sp)
@@ -329,7 +340,8 @@ private fun BuilderScreen() {
                     onClick = {
                         val uri = selectedFile
                         val sourceZip = repositoryZip
-                        if (uri == null && sourceZip == null) return@Button
+                        val workspace = workspaceProject
+                        if (uri == null && sourceZip == null && workspace == null) return@Button
                         scope.launch {
                             busy = true
                             status = "Building locally on this phone"
@@ -339,10 +351,17 @@ private fun BuilderScreen() {
                                 val options = BuildOptions(
                                     task = selectedTask,
                                     signing = if (selectedTask.releaseLike) signingProfiles.firstOrNull { it.id == (selectedProfileId ?: signingProfiles.firstOrNull()?.id) } else null,
-                                    sourceRepo = sourceRepoLabel,
-                                    sourceRef = sourceRefLabel
+                                    sourceRepo = if (workspace != null) "Workspace project" else sourceRepoLabel,
+                                    sourceRef = if (workspace != null) workspace.name else sourceRefLabel,
+                                    workspace = workspace,
+                                    cleanFirst = cleanFirst
                                 )
-                                val run = if (sourceZip != null) client.start(sourceZip, selectedName.ifBlank { "github-project.zip" }, history.size + 1, options) { line ->
+                                val run = if (workspace != null) client.start({ null }, workspace.name, history.size + 1, options) { line ->
+                                    handler.post {
+                                        liveLog = (liveLog + line + "\n").takeLast(7000)
+                                        details = line.take(180)
+                                    }
+                                } else if (sourceZip != null) client.start(sourceZip, selectedName.ifBlank { "github-project.zip" }, history.size + 1, options) { line ->
                                     handler.post {
                                         liveLog = (liveLog + line + "\n").takeLast(7000)
                                         details = line.take(180)
@@ -360,7 +379,7 @@ private fun BuilderScreen() {
                             } finally { busy = false }
                         }
                     },
-                    enabled = !busy && setupReady && (selectedFile != null || repositoryZip != null),
+                    enabled = !busy && setupReady && (selectedFile != null || repositoryZip != null || workspaceProject != null),
                     modifier = Modifier.fillMaxWidth().height(54.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink)
@@ -384,6 +403,27 @@ private fun BuilderScreen() {
                         }
                     }
                 }
+            } else if (selectedTab == "Projects") {
+                ProjectsTab(
+                    client = client,
+                    activeProject = workspaceProject,
+                    onImportCurrent = {
+                        val zip = repositoryZip
+                        val uri = selectedFile
+                        val label = selectedName.ifBlank { "project" }
+                        val dir = when {
+                            zip != null -> client.importToWorkspace({ zip.inputStream() }, label)
+                            uri != null -> client.importToWorkspace({ context.contentResolver.openInputStream(uri) }, label)
+                            else -> error("Select a ZIP or connect a GitHub repository on the Build tab first.")
+                        }
+                        "Imported as ${dir.name}"
+                    },
+                    onUseForBuild = { project ->
+                        workspaceProject = project
+                        if (project != null) { selectedTab = "Build"; message = "Build tab will now compile ${project.name} in place." }
+                    },
+                    onMessage = { message = it }
+                )
             } else if (selectedTab == "Tools") {
                 ToolsTab(
                     profiles = signingProfiles,
