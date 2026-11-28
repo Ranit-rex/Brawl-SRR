@@ -1,24 +1,33 @@
 # Brawl SSR APK Builder
 
-A native Android app that dispatches cloud builds for public GitHub Android Gradle projects using this repository's GitHub Actions workflow.
+Native Android APK builder. The app compiles selected Android Gradle projects **on the Android phone itself**. The target project's APK is not built by GitHub Actions, Render, or a remote build server.
 
-## Current scope
+## On-device build flow
 
-- Public GitHub repositories only in this first version.
-- Android Gradle projects with a Gradle wrapper at the repository root, or a root Gradle build file.
-- Debug APK artifact, retained for 7 days.
-- The phone app uses a GitHub fine grained personal access token to dispatch the workflow. Create a token limited to this repository with Actions: Read and write and Contents: Read. Never share the token. The current app keeps it in memory only.
+1. Install the local ARM64 build toolchain once from the app (roughly 300 MB initial download).
+2. Choose a ZIP containing an Android Gradle project. Include `gradlew`, `gradle/wrapper/`, and the project settings/build files.
+3. Tap **Build APK on this phone**.
+4. Gradle runs locally with the app's private JDK and Android SDK.
+5. View local build logs and history in the app. Save the generated APK to `Downloads/Brawl SSR`.
 
-## Build the Android app
+## Local toolchain
 
-Open this repository in Android Studio and build the `app` module. A GitHub Actions workflow also builds the app APK on pushes to `main` and manual runs. Download the `brawl-ssr-builder` artifact from the completed workflow.
+The first-run installer downloads:
+- OpenJDK 17 built for Android ARM64/Bionic from MobileStudio's published release.
+- Android SDK and command-line tools from AndroidIDE's published build-tools releases.
+- Android ARM64 build-tools and platform-tools.
+- Android API 35 via the SDK manager.
 
-## Build another repository
+Toolchain files, Gradle caches, build logs, history and generated APKs are stored in the app's private storage. APKs can be exported to the phone's public Downloads folder. Uninstalling the app removes private history and internal APK copies.
 
-Open the app, enter a public GitHub repository URL and branch, and provide a fine grained token with Actions read and write and Contents read access for this builder repository. The app dispatches `Build APK from source repository`. Download `built-apk` from the completed run in the Actions tab.
+## Requirements and limitations
 
-You can also run the workflow manually: Actions → Build APK from source repository → Run workflow. Enter `owner/name` and a branch or tag.
+- ARM64 Android device; recommended 8 GB RAM and at least 3 GB free storage for toolchain, Gradle caches and projects.
+- Internet is needed for the one-time toolchain download and for Gradle/Maven dependencies on first build. Compilation itself runs on-device.
+- Large Android projects may take several minutes and can be terminated by Android if the device is low on memory.
+- The initial implementation targets debug APKs via `assembleDebug`.
+- Only build ZIPs from sources you trust: Gradle build scripts execute code locally with the app's permissions.
 
-## Safety and limitations
+## Build the Brawl SSR Builder app
 
-The workflow executes code from the selected repository on a GitHub hosted runner. Only build repositories you trust. V1 does not support private repositories, Flutter, React Native, or custom build variants. It builds `assembleDebug` only. The app currently starts a build and links to the Actions page; in app live log streaming and direct artifact download are planned for the next iteration.
+Open this repository in Android Studio and build the `app` module. The optional GitHub Actions workflow builds only the Brawl SSR Builder installer APK; it does not compile user projects or create their APK artifacts.
