@@ -7,6 +7,8 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.os.PowerManager
+import android.os.Build
+import android.os.StatFs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -213,7 +215,7 @@ class BuildClient(private val context: Context) {
     private fun timestamp() = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date())
 }
 
-class ToolchainManager(context: Context) {
+class ToolchainManager(private val context: Context) {
     private val base = File(context.filesDir, "local-builder/toolchain")
     private val sdk = File(base, "android-sdk")
     private val jdk = File(base, "jdk")
@@ -229,6 +231,13 @@ class ToolchainManager(context: Context) {
         findNamed(jdk, "java")?.canExecute() == true
 
     suspend fun install(progress: (String) -> Unit) = withContext(Dispatchers.IO) {
+        if (Build.SUPPORTED_ABIS.none { it == "arm64-v8a" }) {
+            error("This local build toolchain currently requires a 64-bit ARM Android device (arm64-v8a).")
+        }
+        val freeBytes = StatFs(context.filesDir.absolutePath).availableBytes
+        if (freeBytes < 1_500_000_000L) {
+            error("Please free at least 1.5 GB of phone storage before installing the local build tools.")
+        }
         base.mkdirs()
         val marker = File(base, ".ready")
         if (isInstalled()) { marker.writeText("ready"); progress("Local toolchain already installed."); return@withContext }
