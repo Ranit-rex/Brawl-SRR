@@ -456,6 +456,22 @@ private fun BuilderScreen() {
                         BuildHistoryCard(
                             run = run,
                             downloading = downloadingId == run.id,
+                            onAskAi = {
+                                scope.launch {
+                                    val key = secure.get("anthropic_key")
+                                    if (key.isNullOrBlank()) {
+                                        message = "Add your Anthropic API key in Tools → AI assistant first."
+                                        return@launch
+                                    }
+                                    downloadingId = run.id
+                                    logTitle = "AI suggestion · build #${run.number}"
+                                    logsText = try {
+                                        val log = client.logs(run.id)
+                                        AiAssistant(key).explainFailure(log, BuildDiagnostics.analyze(log))
+                                    } catch (e: Exception) { e.message ?: "AI request failed." }
+                                    downloadingId = null
+                                }
+                            },
                             onDetails = {
                                 scope.launch {
                                     logTitle = "Build #${run.number} output details"
@@ -520,7 +536,7 @@ private fun BuilderScreen() {
 }
 
 @Composable
-private fun BuildHistoryCard(run: BuildRun, downloading: Boolean, onLogs: () -> Unit, onDetails: () -> Unit, onDownload: () -> Unit) {
+private fun BuildHistoryCard(run: BuildRun, downloading: Boolean, onLogs: () -> Unit, onDetails: () -> Unit, onAskAi: () -> Unit, onDownload: () -> Unit) {
     val done = run.status == "completed"
     val success = run.conclusion == "success"
     val state = if (success) "SUCCESS" else if (done) "FAILED" else run.status.uppercase()
@@ -548,10 +564,10 @@ private fun BuildHistoryCard(run: BuildRun, downloading: Boolean, onLogs: () -> 
                 Spacer(Modifier.width(5.dp))
                 Text("Logs", fontSize = 11.sp, color = Color.White)
             }
-            OutlinedButton(onClick = onDetails, enabled = success, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)) {
-                Icon(Icons.Default.Info, null, modifier = Modifier.size(14.dp), tint = Accent)
+            OutlinedButton(onClick = if (success) onDetails else onAskAi, enabled = (success || done) && !downloading, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)) {
+                Icon(if (success) Icons.Default.Info else Icons.Default.Build, null, modifier = Modifier.size(14.dp), tint = Accent)
                 Spacer(Modifier.width(5.dp))
-                Text("Details", fontSize = 11.sp, color = Color.White)
+                Text(if (success) "Details" else "Ask AI", fontSize = 11.sp, color = Color.White)
             }
             Button(onClick = onDownload, enabled = success && !downloading, modifier = Modifier.weight(1.35f), shape = RoundedCornerShape(10.dp),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),

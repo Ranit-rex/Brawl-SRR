@@ -55,6 +55,7 @@ internal fun ToolsTab(
     val scope = rememberCoroutineScope()
     val signing = remember { SigningManager(context) }
     val backup = remember { BackupManager(context) }
+    val secureStore = remember { SecureStore(context) }
     var busy by remember { mutableStateOf(false) }
 
     var name by remember { mutableStateOf("") }
@@ -160,6 +161,21 @@ internal fun ToolsTab(
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink)
                 ) { Text("Import $importName", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+            }
+        }
+
+        var apiKey by remember { mutableStateOf("") }
+        var hasKey by remember { mutableStateOf(!secureStore.get("anthropic_key").isNullOrBlank()) }
+        SectionCard("AI ASSISTANT (OPTIONAL)", "Failed builds get an \"Ask AI\" button in History. It uses your own Anthropic API key, stored encrypted on this phone. Only the end of the build log is sent, with tokens removed. " + if (hasKey) "A key is saved." else "No key saved.") {
+            ToolField("Anthropic API key", apiKey, { apiKey = it }, secret = true)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    enabled = apiKey.isNotBlank(),
+                    onClick = { secureStore.put("anthropic_key", apiKey.trim()); apiKey = ""; hasKey = true; onMessage("API key saved.") },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink)
+                ) { Text("Save key", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                if (hasKey) TextButton(onClick = { secureStore.remove("anthropic_key"); hasKey = false }) { Text("Remove key", color = Color(0xFFFF8585), fontSize = 12.sp) }
             }
         }
 
