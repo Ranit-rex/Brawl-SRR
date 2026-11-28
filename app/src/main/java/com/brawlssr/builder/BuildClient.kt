@@ -1,5 +1,21 @@
 package com.brawlssr.builder
 
+private fun safeWalkFiles(root: File, maxDepth: Int): Sequence<File> = sequence {
+    if (!root.exists() || !root.isDirectory) return@sequence
+    val pending = java.util.ArrayDeque<Pair<File, Int>>()
+    pending.add(root to 0)
+    while (pending.isNotEmpty()) {
+        val (current, depth) = pending.removeFirst()
+        yield(current)
+        if (!current.isDirectory || depth >= maxDepth) continue
+        val children = try { current.listFiles() } catch (_: SecurityException) { null } ?: continue
+        for (child in children) {
+            if (try { Files.isSymbolicLink(child.toPath()) } catch (_: Exception) { false }) continue
+            pending.add(child to depth + 1)
+        }
+    }
+}
+
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
@@ -176,10 +192,10 @@ class BuildClient(private val context: Context) {
                     System.getenv("PATH").orEmpty()
                 ).joinToString(File.pathSeparator)
                 val java = File(jdk, "bin/java")
-                val jliLibrary = jdk.walkTopDown().maxDepth(8).firstOrNull {
+                val jliLibrary = safeWalkFiles(jdk, 8).firstOrNull {
                     it.isFile && it.name == "libjli.so"
                 } ?: error("JDK runtime library libjli.so is missing. Delete the installed toolchain and reinstall Build Tools.")
-                val jdkLibraryPaths = (jdk.walkTopDown().maxDepth(8)
+                val jdkLibraryPaths = (safeWalkFiles(jdk, 8)
                     .filter { it.isDirectory && (it.name == "lib" || it.name == "server" || it.name == "aarch64") }
                     .map { it.absolutePath }.toList() + jliLibrary.parentFile.absolutePath).distinct()
                 val wrapperJar = File(gradleRoot, "gradle/wrapper/gradle-wrapper.jar")
@@ -258,7 +274,7 @@ class BuildClient(private val context: Context) {
     }
 
     private fun findApk(root: File): File? {
-        root.walkTopDown().maxDepth(10).forEach { f ->
+        safeWalkFiles(root, 10).forEach { f ->
             if (f.isFile && f.extension.equals("apk", true) && f.path.contains("/build/outputs/apk/")) return f
         }
         return null
@@ -531,22 +547,7 @@ class ToolchainManager(private val context: Context) {
     // "<path>: cannot list files in directory" when any nested directory
     // is unreadable. Search only below the supplied app-private root and
     // skip inaccessible folders instead of aborting toolchain setup.
-    private fun findNamed(root: File, name: String): File? {
-        if (!root.exists() || !root.isDirectory) return null
-        val pending = java.util.ArrayDeque<Pair<File, Int>>()
-        pending.add(root to 0)
-        while (pending.isNotEmpty()) {
-            val (current, depth) = pending.removeFirst()
-            if (current.isFile && current.name == name) return current
-            if (!current.isDirectory || depth >= 8) continue
-            val children = try { current.listFiles() } catch (_: SecurityException) { null }
-                ?: continue
-            for (child in children) {
-                if (try { Files.isSymbolicLink(child.toPath()) } catch (_: Exception) { false }) continue
-                pending.add(child to depth + 1)
-            }
-        }
-        return null
-    }
+    private fun findNamed(root: File, name: String): File? =
+        safeWalkFiles(root, 8).firstOrNull { it.isFile && it.name == name }
 
 }
