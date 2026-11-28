@@ -378,7 +378,16 @@ class ToolchainManager(private val context: Context) {
     }
 
     private fun runTool(script: File, javaHome: File, args: List<String>, progress: (String) -> Unit, acceptLicenses: Boolean = false) {
-        val process = ProcessBuilder(listOf("/system/bin/sh", script.absolutePath) + args)
+        val toolsHome = script.parentFile?.parentFile ?: error("Invalid Android SDK manager path.")
+        val java = File(javaHome, "bin/java")
+        val classpath = File(toolsHome, "lib/*").absolutePath
+        val command = listOf(
+            java.absolutePath,
+            "-Dcom.android.sdklib.toolsdir=${toolsHome.absolutePath}",
+            "-classpath", classpath,
+            "com.android.sdklib.tool.sdkmanager.SdkManagerCli"
+        ) + args
+        val process = ProcessBuilder(command)
             .directory(sdk)
             .redirectErrorStream(true)
             .apply {
@@ -386,7 +395,7 @@ class ToolchainManager(private val context: Context) {
                 environment()["ANDROID_HOME"] = sdk.absolutePath
                 environment()["ANDROID_SDK_ROOT"] = sdk.absolutePath
                 environment()["PATH"] = File(javaHome, "bin").absolutePath + File.pathSeparator + System.getenv("PATH").orEmpty()
-                environment()["JAVA_TOOL_OPTIONS"] = "-XX:-UseCompressedOops"
+                environment()["JAVA_TOOL_OPTIONS"] = "-XX:-UseCompressedOops -Xint"
             }.start()
         if (acceptLicenses) {
             process.outputStream.use { it.write(("y\n".repeat(100)).toByteArray()) }
