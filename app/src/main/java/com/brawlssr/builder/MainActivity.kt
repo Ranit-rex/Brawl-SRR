@@ -556,7 +556,9 @@ private fun DeviceScreen() {
                     },
                     onMessage = { message = it }
                 )
-            } else if (selectedTab == "Terminal") {\n                TerminalTab(workspaceProject = workspaceProject)\n            } else if (selectedTab == "Tools") {
+            } else if (selectedTab == "Terminal") {
+                TerminalTab(workspaceProject = workspaceProject)
+            } else if (selectedTab == "Tools") {
                 ToolsTab(
                     profiles = signingProfiles,
                     onProfilesChanged = { signingProfiles = signingManager.list() },
