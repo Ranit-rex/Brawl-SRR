@@ -98,6 +98,7 @@ internal fun ActionsPane(client: GitHubClient, repo: String, branch: String, def
     var dispatching by remember { mutableStateOf<Long?>(null) }
     var latestBusy by remember { mutableStateOf<Long?>(null) }
     var cloudInstalling by remember { mutableStateOf(false) }
+    var autoBuildBusy by remember { mutableStateOf(false) }
     var previewQueue by remember { mutableStateOf<List<File>>(emptyList()) }
     val context = LocalContext.current
 
@@ -157,6 +158,7 @@ internal fun ActionsPane(client: GitHubClient, repo: String, branch: String, def
     }
 
     val cloudWorkflow = workflows.firstOrNull { it.path.endsWith("brawl-ssr-cloud-build.yml") }
+    val autoBuildWorkflow = workflows.firstOrNull { it.path.endsWith("brawl-ssr-auto-build.yml") }
     val exactCommitSelected = branch.matches(Regex("[0-9a-fA-F]{40}"))
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -209,6 +211,54 @@ internal fun ActionsPane(client: GitHubClient, repo: String, branch: String, def
                         ) { Text(if (dispatching == cloudWorkflow.id) "Starting…" else label, color = Accent, fontSize = 10.sp, maxLines = 1) }
                     }
                 }
+            }
+        }
+
+        RowCard {
+            Text("AUTOMATIC PUSH BUILDS", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+            Text(
+                "Automatically build a Debug APK when code or Android project files are pushed to any branch. Documentation-only changes are ignored. This is a separate workflow and does not change your existing Cloud Build workflow.",
+                color = Muted, fontSize = 11.sp, lineHeight = 16.sp
+            )
+            if (autoBuildWorkflow == null) {
+                OutlinedButton(
+                    enabled = !autoBuildBusy && !loading,
+                    onClick = {
+                        scope.launch {
+                            autoBuildBusy = true
+                            try {
+                                val created = client.installAutoBuildWorkflow(repo, defaultBranch)
+                                onMessage(if (created) "Automatic push builds enabled. Refreshing workflows…" else "Automatic build workflow already exists.")
+                                delay(1_000)
+                                reload++
+                            } catch (e: Exception) {
+                                onMessage(e.message ?: "Could not enable automatic builds.")
+                            } finally { autoBuildBusy = false }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp)
+                ) { Text(if (autoBuildBusy) "Enabling…" else "＋ Enable Automatic Builds", color = Accent, fontWeight = FontWeight.SemiBold) }
+            } else {
+                Text("Automatic builds enabled · ${autoBuildWorkflow.path}", color = Accent, fontSize = 10.sp)
+                OutlinedButton(
+                    enabled = !autoBuildBusy,
+                    onClick = {
+                        scope.launch {
+                            autoBuildBusy = true
+                            try {
+                                client.disableAutoBuildWorkflow(repo, defaultBranch)
+                                onMessage("Automatic push builds disabled. Refreshing workflows…")
+                                delay(1_000)
+                                reload++
+                            } catch (e: Exception) {
+                                onMessage(e.message ?: "Could not disable automatic builds.")
+                            } finally { autoBuildBusy = false }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp)
+                ) { Text(if (autoBuildBusy) "Disabling…" else "Disable Automatic Builds", color = Danger, fontWeight = FontWeight.SemiBold) }
             }
         }
 
