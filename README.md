@@ -23,6 +23,7 @@ Toolchain files, Gradle caches, build logs, history and generated APKs are store
 ## Features (v1.3.0)
 
 - **GitHub integration**: sign in with a personal access token (stored encrypted), browse your repositories (private included), pick a branch or an exact commit, and import projects to build on-device.
+- **Brawl AI coding assistant**: chat with an OpenAI-compatible AI provider from a repository's AI tab, request code generation/explanations/debugging, and optionally provide source code or build logs as context. Provider API keys are encrypted with Android Keystore; only user-supplied context and chat messages are sent. AI suggestions are not applied or committed automatically.
 - **Cloud Builds**: install a one-time GitHub Actions workflow into a repository's default branch, then trigger Debug APK, Release APK or Release AAB builds on a selected branch and download the artifacts from the Actions tab. Public repos also work by URL without a token.
 - **Automatic push builds**: optionally install a separate workflow that builds a Debug APK after relevant Android project/code files are pushed to a branch containing the workflow; documentation-only changes are ignored. The workflow can be disabled from the Actions tab and does not overwrite the manual Cloud Build workflow.
 - **Build targets**: Debug APK, Release APK, Release AAB.
