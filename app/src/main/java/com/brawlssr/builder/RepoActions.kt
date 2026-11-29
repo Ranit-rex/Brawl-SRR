@@ -1,6 +1,7 @@
 package com.brawlssr.builder
 
 import android.net.Uri
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -209,12 +210,14 @@ internal fun ActionsPane(client: GitHubClient, repo: String, branch: String, onI
         }
         runs.forEach { run ->
             val color = statusColor(run.status, run.conclusion)
-            RowCard(onClick = { openRun = if (openRun == run.id) null else run.id }) {
+            RowCard {
+                Column(Modifier.fillMaxWidth().clickable { openRun = if (openRun == run.id) null else run.id }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(run.title.ifBlank { "Run #${run.number}" }, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, modifier = Modifier.weight(1f))
                     Pill(statusLabel(run.status, run.conclusion), color, pulse = run.active)
                 }
                 Text("#${run.number} · ⎇ ${run.branch} · ${run.event} · ${run.sha.take(7)} · ${relativeTime(run.createdAt)}", color = Muted, fontSize = 10.sp)
+                }
                 if (openRun == run.id) RunDetail(client, repo, run, ::openArtifact, onMessage) { reload++ }
             }
         }

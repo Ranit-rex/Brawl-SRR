@@ -88,7 +88,7 @@ object ApkInspector {
 
         // Compiled layouts can be decoded through the APK's own resource table when resource names were kept.
         val layouts = mutableListOf<Pair<String, UiNode>>()
-        runCatching {
+        try {
             val res = pm.getResourcesForApplication(app)
             val layoutNames = ZipFile(file).use { zip ->
                 zip.entries().asSequence().map { it.name }
@@ -107,7 +107,7 @@ object ApkInspector {
                 }
                 if (root != null) layouts += name to root
             }
-        }
+        } catch (_: Throwable) { }
 
         val analyzer = runCatching { ApkAnalyzer.analyze(context, file) }.getOrNull()
         val signature = when {
@@ -155,7 +155,7 @@ internal fun ApkInspectorDialog(
     var openLayout by remember(file) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(file) {
-        try { preview = ApkInspector.load(context, file) } catch (e: Exception) { error = e.message ?: "Could not inspect this APK." }
+        try { preview = ApkInspector.load(context, file) } catch (e: Throwable) { error = (e.message ?: e.javaClass.simpleName) + "\nYou can still save or install it." }
     }
 
     AlertDialog(
@@ -217,8 +217,8 @@ internal fun ApkInspectorDialog(
         },
         confirmButton = {
             Row {
-                TextButton(enabled = preview != null, onClick = { preview?.let { onSave(it.file) } }) { Text("Save", color = Accent) }
-                TextButton(enabled = preview != null, onClick = { preview?.let { onInstall(it.file) } }) { Text("Install", color = Accent, fontWeight = FontWeight.Bold) }
+                TextButton(onClick = { onSave(file) }) { Text("Save", color = Accent) }
+                TextButton(onClick = { onInstall(file) }) { Text("Install", color = Accent, fontWeight = FontWeight.Bold) }
             }
         },
         dismissButton = { TextButton(onClick = onClose) { Text("Close", color = Muted) } }
