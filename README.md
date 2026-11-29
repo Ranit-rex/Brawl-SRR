@@ -24,6 +24,7 @@ Toolchain files, Gradle caches, build logs, history and generated APKs are store
 
 - **GitHub integration**: sign in with a personal access token (stored encrypted), browse your repositories (private included), pick a branch or an exact commit, and import projects to build on-device.
 - **Cloud Builds**: install a one-time GitHub Actions workflow into a repository's default branch, then trigger Debug APK, Release APK or Release AAB builds on a selected branch and download the artifacts from the Actions tab. Public repos also work by URL without a token.
+- **Automatic push builds**: optionally install a separate workflow that builds a Debug APK after relevant Android project/code files are pushed to any branch; documentation-only changes are ignored. The workflow can be disabled from the Actions tab and does not overwrite the manual Cloud Build workflow.
 - **Build targets**: Debug APK, Release APK, Release AAB.
 - **Signing manager** (Tools tab): create a PKCS12 key with the on-device keytool, or import `.jks`/`.p12`. Passwords are encrypted with the Android Keystore; export the keystore to Downloads so it survives an uninstall. Release builds are signed through a Gradle init script that receives credentials via environment variables only.
 - **Package conflict detection**: before installing, the APK's signing key and version are compared with any installed copy of the same package.
