@@ -379,7 +379,7 @@ private fun RepoScreen(
 
         when (session.repoTab) {
             "Files" -> FilesPane(client, repo.fullName, session.branch, onMessage)
-            "AI" -> AiAssistantPane(repo.fullName, session.branch)
+            "AI" -> AiAssistantPane(client, repo.fullName, session.branch)
             "Actions" -> ActionsPane(client, repo.fullName, session.branch, repo.defaultBranch, onInstall, onMessage)
             "Issues" -> IssuesPane(client, repo.fullName, repo.defaultBranch, session.branch, pulls = false, onMessage = onMessage)
             "PRs" -> IssuesPane(client, repo.fullName, repo.defaultBranch, session.branch, pulls = true, onMessage = onMessage)
@@ -461,7 +461,7 @@ private class BrawlAiClient {
 }
 
 @Composable
-private fun AiAssistantPane(repo: String, branch: String) {
+private fun AiAssistantPane(github: GitHubClient, repo: String, branch: String) {
     val context = LocalContext.current
     val secure = remember { SecureStore(context) }
     val scope = rememberCoroutineScope()
@@ -539,7 +539,7 @@ private fun AiAssistantPane(repo: String, branch: String) {
             }
         }
         chat.lastOrNull { it.role == "assistant" }?.text?.let { answer ->
-            AiCodeApplyCard(client, repo, branch, answer)
+            AiCodeApplyCard(github, repo, branch, answer)
         }
         error?.let { Text(it, color = Danger, fontSize = 11.sp) }
         RowCard {
