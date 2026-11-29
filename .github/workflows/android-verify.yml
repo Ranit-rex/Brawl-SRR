@@ -7,7 +7,7 @@ on:
       - 'app/**'
       - '*.gradle.kts'
       - 'gradle.properties'
-      - '.github/workflows/verify-android.yml'
+      - '.github/workflows/android-verify.yml'
   pull_request:
     branches: [main]
   workflow_dispatch:
