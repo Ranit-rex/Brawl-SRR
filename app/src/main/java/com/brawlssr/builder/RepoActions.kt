@@ -87,7 +87,7 @@ private suspend fun artifactForPreview(context: android.content.Context, client:
     }
 
 @Composable
-internal fun ActionsPane(client: GitHubClient, repo: String, branch: String, onInstall: (Uri) -> Unit, onMessage: (String) -> Unit) {
+internal fun ActionsPane(client: GitHubClient, repo: String, branch: String, defaultBranch: String, onInstall: (Uri) -> Unit, onMessage: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     var workflows by remember { mutableStateOf<List<GhWorkflow>>(emptyList()) }
     var runs by remember { mutableStateOf<List<GhRun>>(emptyList()) }
@@ -97,6 +97,7 @@ internal fun ActionsPane(client: GitHubClient, repo: String, branch: String, onI
     var reload by remember { mutableIntStateOf(0) }
     var dispatching by remember { mutableStateOf<Long?>(null) }
     var latestBusy by remember { mutableStateOf<Long?>(null) }
+    var cloudInstalling by remember { mutableStateOf(false) }
     var previewQueue by remember { mutableStateOf<List<File>>(emptyList()) }
     val context = LocalContext.current
 
@@ -155,7 +156,62 @@ internal fun ActionsPane(client: GitHubClient, repo: String, branch: String, onI
         }
     }
 
+    val cloudWorkflow = workflows.firstOrNull { it.path.endsWith("brawl-ssr-cloud-build.yml") }
+    val exactCommitSelected = branch.matches(Regex("[0-9a-fA-F]{40}"))
+
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        RowCard {
+            Text("CLOUD BUILDS", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+            Text("Build this repository on GitHub Actions and download the APK/AAB here. One-time setup adds a workflow to the default branch ($defaultBranch).", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
+            if (cloudWorkflow == null) {
+                OutlinedButton(
+                    enabled = !cloudInstalling && !loading,
+                    onClick = {
+                        scope.launch {
+                            cloudInstalling = true
+                            try {
+                                val created = client.installCloudBuildWorkflow(repo, defaultBranch)
+                                onMessage(if (created) "Cloud Build workflow installed on $defaultBranch. Refreshing workflows…" else "Cloud Build workflow already exists.")
+                                delay(1_000)
+                                reload++
+                            } catch (e: Exception) {
+                                onMessage(e.message ?: "Could not install Cloud Build workflow.")
+                            } finally { cloudInstalling = false }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp)
+                ) { Text(if (cloudInstalling) "Installing…" else "＋ Set up Cloud Builds", color = Accent, fontWeight = FontWeight.SemiBold) }
+            } else {
+                Text("Workflow ready · ${cloudWorkflow.path}", color = Accent, fontSize = 10.sp)
+                if (exactCommitSelected) {
+                    Text("Select a branch (not an exact commit) to start a cloud build.", color = Warn, fontSize = 11.sp)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("debug-apk" to "Debug APK", "release-apk" to "Release APK", "release-aab" to "Release AAB").forEach { (target, label) ->
+                        OutlinedButton(
+                            enabled = dispatching == null && !exactCommitSelected,
+                            onClick = {
+                                scope.launch {
+                                    dispatching = cloudWorkflow.id
+                                    try {
+                                        client.dispatchWorkflow(repo, cloudWorkflow.id, branch, mapOf("build_target" to target))
+                                        onMessage("$label cloud build started on $branch.")
+                                        delay(2_000)
+                                        reload++
+                                    } catch (e: Exception) {
+                                        onMessage(e.message ?: "Could not start cloud build.")
+                                    } finally { dispatching = null }
+                                }
+                            },
+                            shape = RoundedCornerShape(9.dp),
+                            modifier = Modifier.weight(1f)
+                        ) { Text(if (dispatching == cloudWorkflow.id) "Starting…" else label, color = Accent, fontSize = 10.sp, maxLines = 1) }
+                    }
+                }
+            }
+        }
+
         Text("WORKFLOWS", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
         if (loading && workflows.isEmpty()) Text("Loading…", color = Muted, fontSize = 12.sp)
         error?.let { Text(it, color = Danger, fontSize = 12.sp) }
