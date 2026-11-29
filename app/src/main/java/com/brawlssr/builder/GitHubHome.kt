@@ -50,6 +50,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import java.util.concurrent.TimeUnit
+import org.json.JSONObject
+import org.json.JSONArray
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Request
+import okhttp3.OkHttpClient
+import okhttp3.MediaType.Companion.toMediaType
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.runtime.mutableStateListOf
 
 /** State of the GitHub tab, hoisted so it survives switching between the GitHub and Device tabs. */
 @Stable
@@ -356,7 +367,7 @@ private fun RepoScreen(
         ) { Text(if (importing) "Importing…" else "⬇  Import to this phone (build on device)", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
 
         Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(12.dp)).border(1.dp, Line, RoundedCornerShape(12.dp)).horizontalScroll(rememberScrollState()).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf("Files", "Actions", "Commits", "Issues", "PRs").forEach { tab ->
+            listOf("Files", "AI", "Actions", "Commits", "Issues", "PRs").forEach { tab ->
                 val on = session.repoTab == tab
                 Surface(Modifier.clickable { session.repoTab = tab }, color = if (on) Accent else Color.Transparent, shape = RoundedCornerShape(9.dp)) {
                     Text(tab, Modifier.padding(horizontal = 16.dp, vertical = 10.dp), color = if (on) Ink else Muted, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
@@ -366,6 +377,7 @@ private fun RepoScreen(
 
         when (session.repoTab) {
             "Files" -> FilesPane(client, repo.fullName, session.branch, onMessage)
+            "AI" -> AiAssistantPane(repo.fullName, session.branch)
             "Actions" -> ActionsPane(client, repo.fullName, session.branch, repo.defaultBranch, onInstall, onMessage)
             "Issues" -> IssuesPane(client, repo.fullName, repo.defaultBranch, session.branch, pulls = false, onMessage = onMessage)
             "PRs" -> IssuesPane(client, repo.fullName, repo.defaultBranch, session.branch, pulls = true, onMessage = onMessage)
@@ -404,4 +416,160 @@ internal fun PinToggle(pinned: Boolean, onToggle: () -> Unit) {
         Modifier.clickable(onClick = onToggle).padding(horizontal = 6.dp, vertical = 2.dp),
         color = if (pinned) Accent else Muted, fontSize = 18.sp
     )
+}
+
+
+// AI coding assistant: uses a user-supplied OpenAI-compatible endpoint and never writes to GitHub.
+private data class AiMessage(val role: String, val text: String)
+
+private class BrawlAiClient {
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .callTimeout(150, TimeUnit.SECONDS)
+        .build()
+
+    fun ask(baseUrl: String, key: String, model: String, messages: List<AiMessage>): String {
+        val base = baseUrl.trim().trimEnd('/')
+        require(base.startsWith("https://")) { "Use a secure HTTPS API URL." }
+        require(key.isNotBlank()) { "Add your API key in AI settings." }
+        require(model.isNotBlank()) { "Enter a model name." }
+        val endpoint = if (base.endsWith("/v1")) "$base/chat/completions" else "$base/v1/chat/completions"
+        val body = JSONObject().put("model", model).put("temperature", 0.2).put(
+            "messages", JSONArray().apply {
+                messages.forEach { put(JSONObject().put("role", it.role).put("content", it.text)) }
+            }
+        )
+        val request = Request.Builder().url(endpoint)
+            .header("Authorization", "Bearer ${key.trim()}")
+            .header("Content-Type", "application/json")
+            .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        http.newCall(request).execute().use { response ->
+            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val detail = runCatching { JSONObject(raw).optJSONObject("error")?.optString("message") }.getOrNull()
+                error(detail?.takeIf { it.isNotBlank() } ?: "AI provider returned HTTP ${response.code}. Check URL, model and key.")
+            }
+            val choices = JSONObject(raw).optJSONArray("choices") ?: error("Invalid AI provider response.")
+            choices.optJSONObject(0)?.optJSONObject("message")?.optString("content")
+                ?.takeIf { it.isNotBlank() } ?: error("AI provider returned an empty response.")
+        }
+    }
+}
+
+@Composable
+private fun AiAssistantPane(repo: String, branch: String) {
+    val context = LocalContext.current
+    val secure = remember { SecureStore(context) }
+    val scope = rememberCoroutineScope()
+    val chat = remember(repo, branch) { mutableStateListOf<AiMessage>() }
+    val client = remember { BrawlAiClient() }
+    var prompt by remember { mutableStateOf("") }
+    var sourceContext by remember { mutableStateOf("") }
+    var key by remember { mutableStateOf(secure.get("ai_api_key").orEmpty()) }
+    var baseUrl by remember { mutableStateOf(secure.get("ai_base_url") ?: "https://api.openai.com/v1") }
+    var model by remember { mutableStateOf(secure.get("ai_model") ?: "gpt-4o-mini") }
+    var settings by remember { mutableStateOf(key.isBlank()) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        RowCard {
+            Text("BRAWL AI · CODING ASSISTANT", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.3.sp)
+            Text("Generate code, explain project structure and troubleshoot build errors. Suggestions appear here first; AI never edits or commits repository files automatically.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { settings = !settings }) { Text(if (settings) "Hide settings" else "AI settings", color = Accent, fontSize = 11.sp) }
+                TextButton(onClick = { chat.clear(); error = null }) { Text("Clear chat", color = Muted, fontSize = 11.sp) }
+            }
+        }
+        if (settings) {
+            RowCard {
+                Text("PROVIDER SETTINGS", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                Text("Connect an OpenAI-compatible chat-completions API. The key is encrypted with Android Keystore and stays on this phone.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
+                GhField("HTTPS API base URL", baseUrl, { baseUrl = it })
+                GhField("Model name", model, { model = it })
+                GhField("API key", key, { key = it }, secret = true)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        enabled = baseUrl.startsWith("https://") && model.isNotBlank() && key.isNotBlank(),
+                        onClick = {
+                            secure.put("ai_base_url", baseUrl.trim().trimEnd('/'))
+                            secure.put("ai_model", model.trim())
+                            secure.put("ai_api_key", key.trim())
+                            settings = false
+                            error = null
+                        }
+                    ) { Text("Save securely", color = Accent, fontSize = 11.sp) }
+                    TextButton(onClick = {
+                        secure.remove("ai_api_key"); secure.remove("ai_base_url"); secure.remove("ai_model")
+                        key = ""; baseUrl = "https://api.openai.com/v1"; model = "gpt-4o-mini"; settings = true
+                    }) { Text("Remove key", color = Danger, fontSize = 11.sp) }
+                }
+            }
+        }
+        RowCard {
+            Text("PROJECT CONTEXT", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text("$repo · $branch", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Text("Paste the relevant source file or build log below. Only text you provide is sent to your AI provider.", color = Muted, fontSize = 10.sp)
+            OutlinedTextField(
+                value = sourceContext, onValueChange = { sourceContext = it },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 85.dp, max = 170.dp),
+                placeholder = { Text("Paste code or error log (optional)", color = Muted, fontSize = 11.sp) },
+                textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 11.sp),
+                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Accent, unfocusedBorderColor = Line, cursorColor = Accent)
+            )
+        }
+        if (chat.isEmpty()) {
+            RowCard {
+                Text("QUICK PROMPTS", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                listOf("Explain this Android project's architecture", "Create a Jetpack Compose login screen", "Help me fix this Gradle build error").forEach { sample ->
+                    OutlinedButton(onClick = { prompt = sample }, modifier = Modifier.fillMaxWidth()) {
+                        Text(sample, color = Color.White, fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+        chat.forEach { item ->
+            RowCard {
+                Text(if (item.role == "user") "YOU" else "BRAWL AI", color = if (item.role == "user") Muted else Accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                Text(item.text, color = Color(0xFFD7DDE5), fontSize = 12.sp, lineHeight = 18.sp)
+            }
+        }
+        error?.let { Text(it, color = Danger, fontSize = 11.sp) }
+        RowCard {
+            OutlinedTextField(
+                value = prompt, onValueChange = { prompt = it },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 75.dp, max = 140.dp),
+                placeholder = { Text("What do you want to build or fix?", color = Muted, fontSize = 12.sp) },
+                textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 12.sp),
+                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Accent, unfocusedBorderColor = Line, cursorColor = Accent)
+            )
+            Button(
+                enabled = !busy && prompt.isNotBlank() && key.isNotBlank(),
+                onClick = {
+                    val question = prompt.trim()
+                    prompt = ""
+                    error = null
+                    chat.add(AiMessage("user", question))
+                    val requestMessages = buildList {
+                        add(AiMessage("system", "You are Brawl SSR's Android development assistant. Help with Android, Kotlin, Java, Jetpack Compose, Gradle and Git. Repository: $repo; branch: $branch. Be precise, explain file paths, and provide complete usable code when asked. Never claim to have inspected files unless their contents were included. You cannot directly edit this repository. Warn about destructive changes and secrets."))
+                        if (sourceContext.isNotBlank()) add(AiMessage("user", "Source/error context:\n${sourceContext.take(24000)}"))
+                        addAll(chat.takeLast(12))
+                    }
+                    scope.launch {
+                        busy = true
+                        try {
+                            val answer = withContext(Dispatchers.IO) { client.ask(baseUrl, key, model, requestMessages) }
+                            chat.add(AiMessage("assistant", answer))
+                        } catch (e: Exception) { error = e.message ?: "AI request failed." }
+                        finally { busy = false }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink)
+            ) { Text(if (busy) "Thinking…" else "Ask Brawl AI", fontWeight = FontWeight.Bold) }
+            if (key.isBlank()) Text("Add an AI provider key in AI settings to start.", color = Warn, fontSize = 10.sp)
+        }
+    }
 }
