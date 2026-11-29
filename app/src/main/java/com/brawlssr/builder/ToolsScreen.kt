@@ -243,7 +243,7 @@ internal fun ToolsTab(
             TextButton(onClick = { feelSound = !feelSound; UiFeel.soundOn = feelSound }) {
                 Text(if (feelSound) "☑ Sound effects" else "☐ Sound effects", color = Accent, fontSize = 12.sp)
             }
-            TextButton(onClick = { UiFeel.setCompact(!UiFeel.compact) }) {
+            TextButton(onClick = { UiFeel.applyCompact(!UiFeel.compact) }) {
                 Text(if (UiFeel.compact) "☑ Compact layout" else "☐ Compact layout", color = Accent, fontSize = 12.sp)
             }
         }

@@ -33,7 +33,7 @@ object UiFeel {
     var compact by androidx.compose.runtime.mutableStateOf(true)
         private set
 
-    fun setCompact(value: Boolean) {
+    fun applyCompact(value: Boolean) {
         compact = value
         prefs?.edit()?.putBoolean("compact", value)?.apply()
     }
