@@ -190,9 +190,16 @@ class GitHubClient(private val token: String) {
         }
     }
 
-    suspend fun dispatchWorkflow(fullName: String, workflowId: Long, ref: String) = withContext(Dispatchers.IO) {
+    suspend fun dispatchWorkflow(
+        fullName: String,
+        workflowId: Long,
+        ref: String,
+        inputs: Map<String, String> = emptyMap()
+    ) = withContext(Dispatchers.IO) {
+        val payload = JSONObject().put("ref", ref)
+        if (inputs.isNotEmpty()) payload.put("inputs", JSONObject(inputs))
         try {
-            call("POST", api("/repos/$fullName/actions/workflows/$workflowId/dispatches"), JSONObject().put("ref", ref))
+            call("POST", api("/repos/$fullName/actions/workflows/$workflowId/dispatches"), payload)
         } catch (e: IllegalStateException) {
             val message = e.message.orEmpty()
             if (message.contains("workflow_dispatch", ignoreCase = true)) {
@@ -201,6 +208,86 @@ class GitHubClient(private val token: String) {
             throw e
         }
         Unit
+    }
+
+    /** Installs the Brawl SSR cloud builder on the selected branch without overwriting an existing workflow. */
+    suspend fun installCloudBuildWorkflow(fullName: String, branch: String): Boolean = withContext(Dispatchers.IO) {
+        val path = ".github/workflows/brawl-ssr-cloud-build.yml"
+        try {
+            readFile(fullName, path, branch)
+            return@withContext false
+        } catch (e: Exception) {
+            if (!e.message.orEmpty().contains("Not found (404)")) throw e
+        }
+        val workflow = """
+name: Brawl SSR Cloud Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_target:
+        description: Build output
+        required: true
+        type: choice
+        options:
+          - debug-apk
+          - release-apk
+          - release-aab
+
+permissions:
+  contents: read
+
+jobs:
+  android-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK packages
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+          test -x "$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build selected target
+        env:
+          BUILD_TARGET: ${{ inputs.build_target }}
+        run: |
+          test -f gradlew || { echo "::error::Gradle wrapper (gradlew) not found in repository root."; exit 1; }
+          chmod +x gradlew
+          case "$BUILD_TARGET" in
+            debug-apk) TASK=assembleDebug ;;
+            release-apk) TASK=assembleRelease ;;
+            release-aab) TASK=bundleRelease ;;
+            *) echo "::error::Unknown build target"; exit 1 ;;
+          esac
+          ./gradlew --no-daemon "$TASK"
+
+      - name: Upload build outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: brawl-ssr-${{ inputs.build_target }}
+          path: |
+            **/build/outputs/apk/**/*.apk
+            **/build/outputs/bundle/**/*.aab
+          if-no-files-found: error
+          retention-days: 7
+        """.trimIndent()
+        commitFile(fullName, path, branch, "Add Brawl SSR cloud build workflow", workflow, null)
+        true
     }
 
     suspend fun listRuns(fullName: String, branch: String?, limit: Int = 20): List<GhRun> = withContext(Dispatchers.IO) {
