@@ -31,10 +31,11 @@ Toolchain files, Gradle caches, build logs, history and generated APKs are store
 - **Backup & restore**: history, logs and APK/AAB files to a ZIP in `Downloads/Brawl SSR`.
 - **Build notifications** when a build finishes.
 - **Projects tab**: import a ZIP/GitHub download as an editable project, browse files, edit text files (including `AndroidManifest.xml`), bump `versionCode`/`versionName` automatically, and build the project in place. Optional `clean` before the build.
+- **Icon & splash generator**: pick one image and the Projects tab writes launcher icons (legacy, round, adaptive) for all densities and Android 12 splash assets into the project's `res` folder. The splash theme items must still be added to your theme by hand.
 
 ## Not implemented yet
 
-Terminal, AI assistant, cloud builds, scheduled and push-triggered builds, icon/splash generator, Play Store publishing and subscriptions. These need a backend, accounts or background-execution work and are still roadmap items.
+Terminal, cloud builds, scheduled and push-triggered builds, Play Store publishing and subscriptions. These need a backend, accounts or background-execution work and are still roadmap items.
 
 ## Requirements and limitations
 

@@ -48,6 +48,26 @@ internal fun ProjectsTab(
     var editing by remember { mutableStateOf<File?>(null) }
     var editorText by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var iconBackground by remember { mutableStateOf(IconBackground.AUTO) }
+    val imagePicker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
+        val target = openRoot
+        if (uri != null && target != null) scope.launch {
+            try {
+                val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    context.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+                    var sample = 1
+                    while (bounds.outWidth / sample > 2048 || bounds.outHeight / sample > 2048) sample *= 2
+                    val bitmap = context.contentResolver.openInputStream(uri)?.use {
+                        android.graphics.BitmapFactory.decodeStream(it, null, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+                    } ?: error("Could not read the selected image.")
+                    IconGenerator.generate(bitmap, target, iconBackground)
+                }
+                onMessage(result)
+            } catch (e: Exception) { onMessage(e.message ?: "Icon generation failed.") }
+        }
+    }
 
     fun refresh() { projects = client.listProjects() }
 
@@ -112,6 +132,12 @@ internal fun ProjectsTab(
                     onClick = { scope.launch { try { onMessage("Version bumped: " + client.bumpVersion(root)) } catch (e: Exception) { onMessage(e.message ?: "Could not bump version.") } } },
                     shape = RoundedCornerShape(10.dp)
                 ) { Text("Bump version", color = Accent, fontSize = 11.sp) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = { imagePicker.launch("image/*") }, shape = RoundedCornerShape(10.dp)) { Text("Icon & splash from image", color = Accent, fontSize = 11.sp) }
+                OutlinedButton(onClick = { iconBackground = IconBackground.values()[(iconBackground.ordinal + 1) % IconBackground.values().size] }, shape = RoundedCornerShape(10.dp)) {
+                    Text("Bg: ${iconBackground.label}", color = Color.White, fontSize = 11.sp)
+                }
             }
             Text(current.absolutePath.removePrefix(root.parentFile?.absolutePath.orEmpty()), color = Muted, fontSize = 11.sp)
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
