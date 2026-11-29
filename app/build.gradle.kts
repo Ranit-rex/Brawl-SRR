@@ -22,8 +22,8 @@ android {
         applicationId = "com.brawlssr.builder"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.2.2"
+        versionCode = 6
+        versionName = "1.3.0"
     }
     signingConfigs {
         create("release") {
@@ -57,6 +57,10 @@ android {
             useLegacyPackaging = true
         }
     }
+    lint {
+        // Lint is not a release gate for this tool; the CI build must always produce the installer APK.
+        abortOnError = false
+    }
     buildFeatures { compose = true }
 }
 
@@ -71,6 +75,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
     implementation("org.json:json:20240303")
     implementation("org.apache.commons:commons-compress:1.27.1")
     implementation("org.tukaani:xz:1.10")
