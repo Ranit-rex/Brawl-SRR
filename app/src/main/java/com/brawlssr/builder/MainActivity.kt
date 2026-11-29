@@ -267,11 +267,11 @@ private fun DeviceScreen() {
             }
 
             Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(14.dp)).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf("Build", "Projects", "History", "Tools").forEach { tab ->
+                listOf("Build", "Projects", "History", "Tools", "Terminal").forEach { tab ->
                     val selected = selectedTab == tab
                     Surface(Modifier.weight(1f).clickable { selectedTab = tab }, color = if (selected) Accent else Color.Transparent, shape = RoundedCornerShape(11.dp)) {
                         Row(Modifier.padding(vertical = 11.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                            Icon(when (tab) { "Build" -> Icons.Default.Build; "Projects" -> Icons.Default.FolderOpen; "History" -> Icons.Default.History; else -> Icons.Default.Settings }, null, tint = if (selected) Ink else Muted, modifier = Modifier.size(16.dp))
+                            Icon(when (tab) { "Build" -> Icons.Default.Build; "Projects" -> Icons.Default.FolderOpen; "History" -> Icons.Default.History; "Terminal" -> Icons.Default.Terminal; else -> Icons.Default.Settings }, null, tint = if (selected) Ink else Muted, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(7.dp))
                             Text(tab, color = if (selected) Ink else Muted, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                             if (tab == "History" && history.isNotEmpty()) Text(" ${history.size}", color = if (selected) Ink else Accent, fontSize = 10.sp)
@@ -556,7 +556,7 @@ private fun DeviceScreen() {
                     },
                     onMessage = { message = it }
                 )
-            } else if (selectedTab == "Tools") {
+            } else if (selectedTab == "Terminal") {\n                TerminalTab(workspaceProject = workspaceProject)\n            } else if (selectedTab == "Tools") {
                 ToolsTab(
                     profiles = signingProfiles,
                     onProfilesChanged = { signingProfiles = signingManager.list() },
