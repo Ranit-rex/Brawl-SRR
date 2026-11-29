@@ -322,11 +322,11 @@ private fun RepoScreen(
             border = BorderStroke(1.dp, Line)
         ) { Text(if (importing) "Importing…" else "⬇  Import to this phone (build on device)", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
 
-        Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(12.dp)).border(1.dp, Line, RoundedCornerShape(12.dp)).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf("Files", "Actions", "Commits").forEach { tab ->
+        Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(12.dp)).border(1.dp, Line, RoundedCornerShape(12.dp)).horizontalScroll(rememberScrollState()).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf("Files", "Actions", "Commits", "Issues", "PRs").forEach { tab ->
                 val on = session.repoTab == tab
-                Surface(Modifier.weight(1f).clickable { session.repoTab = tab }, color = if (on) Accent else Color.Transparent, shape = RoundedCornerShape(9.dp)) {
-                    Text(tab, Modifier.padding(vertical = 10.dp), color = if (on) Ink else Muted, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                Surface(Modifier.clickable { session.repoTab = tab }, color = if (on) Accent else Color.Transparent, shape = RoundedCornerShape(9.dp)) {
+                    Text(tab, Modifier.padding(horizontal = 16.dp, vertical = 10.dp), color = if (on) Ink else Muted, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                 }
             }
         }
@@ -334,6 +334,8 @@ private fun RepoScreen(
         when (session.repoTab) {
             "Files" -> FilesPane(client, repo.fullName, session.branch, onMessage)
             "Actions" -> ActionsPane(client, repo.fullName, session.branch, onInstall, onMessage)
+            "Issues" -> IssuesPane(client, repo.fullName, repo.defaultBranch, session.branch, pulls = false, onMessage = onMessage)
+            "PRs" -> IssuesPane(client, repo.fullName, repo.defaultBranch, session.branch, pulls = true, onMessage = onMessage)
             else -> CommitsPane(client, repo.fullName, session.branch)
         }
         Spacer(Modifier.width(1.dp))

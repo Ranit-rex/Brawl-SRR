@@ -36,6 +36,12 @@ data class GhRun(
 }
 data class GhStep(val name: String, val status: String, val conclusion: String?)
 data class GhJob(val id: Long, val name: String, val status: String, val conclusion: String?, val steps: List<GhStep>)
+data class GhIssue(
+    val number: Int, val title: String, val body: String, val state: String, val author: String,
+    val createdAt: String, val comments: Int, val labels: List<String>, val isPull: Boolean, val merged: Boolean = false,
+    val head: String = "", val base: String = ""
+)
+data class GhComment(val author: String, val body: String, val createdAt: String)
 data class GhArtifact(val id: Long, val name: String, val sizeBytes: Long, val expired: Boolean)
 
 /** GitHub REST client behind the in-app GitHub browser (repos, files, commits, Actions). */
@@ -260,5 +266,64 @@ class GitHubClient(private val token: String) {
 
     suspend fun rerun(fullName: String, runId: Long) = withContext(Dispatchers.IO) {
         call("POST", api("/repos/$fullName/actions/runs/$runId/rerun")); Unit
+    }
+
+    // ---- Issues and pull requests --------------------------------------------------------
+
+    private fun parseIssue(o: JSONObject, pull: Boolean): GhIssue {
+        val labels = o.optJSONArray("labels") ?: JSONArray()
+        return GhIssue(
+            number = o.optInt("number"),
+            title = o.optString("title"),
+            body = if (o.isNull("body")) "" else o.optString("body"),
+            state = o.optString("state"),
+            author = o.optJSONObject("user")?.optString("login").orEmpty(),
+            createdAt = o.optString("created_at"),
+            comments = o.optInt("comments"),
+            labels = List(labels.length()) { labels.getJSONObject(it).optString("name") },
+            isPull = pull,
+            merged = o.has("merged_at") && !o.isNull("merged_at"),
+            head = o.optJSONObject("head")?.optString("ref").orEmpty(),
+            base = o.optJSONObject("base")?.optString("ref").orEmpty()
+        )
+    }
+
+    suspend fun listIssues(fullName: String, state: String): List<GhIssue> = withContext(Dispatchers.IO) {
+        val array = JSONArray(get(api("/repos/$fullName/issues?state=$state&per_page=50")))
+        (0 until array.length()).map { array.getJSONObject(it) }.filter { !it.has("pull_request") }.map { parseIssue(it, false) }
+    }
+
+    suspend fun listPulls(fullName: String, state: String): List<GhIssue> = withContext(Dispatchers.IO) {
+        val array = JSONArray(get(api("/repos/$fullName/pulls?state=$state&per_page=50")))
+        List(array.length()) { parseIssue(array.getJSONObject(it), true) }
+    }
+
+    suspend fun listComments(fullName: String, number: Int): List<GhComment> = withContext(Dispatchers.IO) {
+        val array = JSONArray(get(api("/repos/$fullName/issues/$number/comments?per_page=50")))
+        List(array.length()) {
+            val o = array.getJSONObject(it)
+            GhComment(o.optJSONObject("user")?.optString("login").orEmpty(), o.optString("body"), o.optString("created_at"))
+        }
+    }
+
+    suspend fun addComment(fullName: String, number: Int, body: String) = withContext(Dispatchers.IO) {
+        call("POST", api("/repos/$fullName/issues/$number/comments"), JSONObject().put("body", body)); Unit
+    }
+
+    suspend fun createIssue(fullName: String, title: String, body: String) = withContext(Dispatchers.IO) {
+        call("POST", api("/repos/$fullName/issues"), JSONObject().put("title", title).put("body", body)); Unit
+    }
+
+    /** Opens or closes an issue or pull request. */
+    suspend fun setState(fullName: String, number: Int, open: Boolean) = withContext(Dispatchers.IO) {
+        call("PATCH", api("/repos/$fullName/issues/$number"), JSONObject().put("state", if (open) "open" else "closed")); Unit
+    }
+
+    suspend fun createPull(fullName: String, title: String, body: String, head: String, base: String) = withContext(Dispatchers.IO) {
+        call("POST", api("/repos/$fullName/pulls"), JSONObject().put("title", title).put("body", body).put("head", head).put("base", base)); Unit
+    }
+
+    suspend fun mergePull(fullName: String, number: Int, method: String) = withContext(Dispatchers.IO) {
+        call("PUT", api("/repos/$fullName/pulls/$number/merge"), JSONObject().put("merge_method", method)); Unit
     }
 }
