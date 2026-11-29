@@ -40,26 +40,102 @@ import java.util.Locale
 import java.io.File
 import java.util.zip.ZipFile
 
-internal val Ink = Color(0xFF101114)
-internal val Panel = Color(0xFF1B1D22)
+internal val Ink = Color(0xFF0D1117)
+internal val Panel = Color(0xFF161B22)
 internal val Accent = Color(0xFFB8F36B)
-internal val Muted = Color(0xFF9297A3)
+internal val Muted = Color(0xFF8B949E)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = android.graphics.Color.rgb(16, 17, 20)
-        window.navigationBarColor = android.graphics.Color.rgb(16, 17, 20)
+        window.statusBarColor = android.graphics.Color.rgb(13, 17, 23)
+        window.navigationBarColor = android.graphics.Color.rgb(22, 27, 34)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Ink, surface = Panel)) {
-                BuilderScreen()
+                BrawlApp()
             }
         }
     }
 }
 
+/** Opens the system installer for [uri], or sends the person to the "install unknown apps" setting first. Returns a message to show, if any. */
+internal fun launchInstall(context: android.content.Context, uri: Uri): String? {
+    if (android.os.Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
+        context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")))
+        return "Allow installing from this app, then tap the download again."
+    }
+    context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+    return null
+}
+
 @Composable
-private fun BuilderScreen() {
+private fun BrawlApp() {
+    val context = LocalContext.current
+    val secure = remember { SecureStore(context) }
+    val session = remember { GitHubSession(secure.get("github_token").orEmpty()) }
+    val buildClient = remember { BuildClient(context) }
+    var tab by remember { mutableStateOf("GitHub") }
+    var message by remember { mutableStateOf<String?>(null) }
+
+    Scaffold(
+        containerColor = Ink,
+        bottomBar = {
+            NavigationBar(containerColor = Panel) {
+                listOf("GitHub" to Icons.Default.Code, "Device" to Icons.Default.PhoneAndroid).forEach { (name, icon) ->
+                    NavigationBarItem(
+                        selected = tab == name,
+                        onClick = { tab = name },
+                        icon = { Icon(icon, null) },
+                        label = { Text(name, fontWeight = FontWeight.SemiBold) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = Ink, selectedTextColor = Accent, indicatorColor = Accent,
+                            unselectedIconColor = Muted, unselectedTextColor = Muted
+                        )
+                    )
+                }
+            }
+        }
+    ) { inner ->
+        Box(Modifier.padding(inner)) {
+            if (tab == "GitHub") {
+                Surface(Modifier.fillMaxSize(), color = Ink) {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
+                        GitHubTab(
+                            session = session,
+                            onTokenChanged = { token ->
+                                session.token = token
+                                if (token.isBlank()) secure.remove("github_token") else secure.put("github_token", token)
+                            },
+                            onImportToDevice = { repoName, ref ->
+                                val zip = buildClient.downloadRepositoryZip("https://github.com/$repoName", ref, session.token)
+                                try {
+                                    val dir = buildClient.importToWorkspace({ zip.inputStream() }, repoName.substringAfter('/'))
+                                    "Imported as '${dir.name}'. Open the Device tab → Projects to edit it or build it on this phone."
+                                } finally { zip.delete() }
+                            },
+                            onInstall = { uri -> launchInstall(context, uri)?.let { message = it } },
+                            onMessage = { message = it }
+                        )
+                    }
+                }
+            } else {
+                DeviceScreen()
+            }
+        }
+    }
+
+    message?.let { text ->
+        AlertDialog(
+            onDismissRequest = { message = null },
+            containerColor = Panel,
+            text = { Text(text, color = Color(0xFFD7D9DE), fontSize = 13.sp, lineHeight = 19.sp) },
+            confirmButton = { TextButton(onClick = { message = null }) { Text("OK", color = Accent) } }
+        )
+    }
+}
+
+@Composable
+private fun DeviceScreen() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("local_build_history", 0) }
     val client = remember { BuildClient(context) }
@@ -126,7 +202,7 @@ private fun BuilderScreen() {
                     }
                     Column {
                         Text("BRAWL SSR", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        Text("APK BUILDER", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                        Text("DEVICE BUILDER", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                     }
                 }
                 Spacer(Modifier.weight(1f))
@@ -152,7 +228,7 @@ private fun BuilderScreen() {
             if (selectedTab == "Build") {
                 Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Text("Build on your phone.", color = Color.White, fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Gradle compilation runs locally on this Android device. No cloud builder, GitHub Actions or remote APK artifacts.", color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
+                    Text("Gradle compilation runs locally on this Android device. To use GitHub Actions instead, open the GitHub tab and run a workflow.", color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
                 }
 
                 SectionCard("01  LOCAL BUILD TOOLS", if (setupReady) "JDK 17, Android SDK API 35 and ARM64 build-tools are installed in this app's private storage." else "One-time setup downloads the Android ARM64 toolchain (approximately 300 MB). Builds and APKs remain on this phone.") {
