@@ -217,7 +217,7 @@ internal fun ActionsPane(client: GitHubClient, repo: String, branch: String, def
         RowCard {
             Text("AUTOMATIC PUSH BUILDS", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
             Text(
-                "Automatically build a Debug APK when code or Android project files are pushed to any branch. Documentation-only changes are ignored. This is a separate workflow and does not change your existing Cloud Build workflow.",
+                "Automatically build a Debug APK when code or Android project files are pushed to a branch containing this workflow. Documentation-only changes are ignored. This is a separate workflow and does not change your existing Cloud Build workflow.",
                 color = Muted, fontSize = 11.sp, lineHeight = 16.sp
             )
             if (autoBuildWorkflow == null) {
