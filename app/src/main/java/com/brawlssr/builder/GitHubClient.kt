@@ -253,269 +253,33 @@ jobs:
 
       - name: Install Android SDK packages
         run: |
-          SDK_ROOT="${'{ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
-          test -x "$SDKMANAGER"
-          yes | "$SDKMANAGER" --licenses >/dev/null
-          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0"
+          SDK_ROOT="${'$'}{ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="${'$'}(find "${'$'}SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+          test -x "${'$'}SDKMANAGER"
+          yes | "${'$'}SDKMANAGER" --licenses >/dev/null
+          "${'$'}SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
       - name: Build selected target
         env:
-          BUILD_TARGET: ${{ inputs.build_target }}
+          BUILD_TARGET: ${'$'}{{ inputs.build_target }}
         run: |
           test -f gradlew || { echo "::error::Gradle wrapper (gradlew) not found in repository root."; exit 1; }
           chmod +x gradlew
-          case "$BUILD_TARGET" in
+          case "${'$'}BUILD_TARGET" in
             debug-apk) TASK=assembleDebug ;;
             release-apk) TASK=assembleRelease ;;
             release-aab) TASK=bundleRelease ;;
             *) echo "::error::Unknown build target"; exit 1 ;;
           esac
-          ./gradlew --no-daemon "$TASK"
+          ./gradlew --no-daemon "${'$'}TASK"
 
       - name: Upload build outputs
         uses: actions/upload-artifact@v4
         with:
-          name: brawl-ssr-${{ inputs.build_target }}
-          path: |
-            **/build/outputs/apk/**/*.apk
-            **/build/outputs/bundle/**/*.aab
-          if-no-files-found: error
-          retention-days: 7
-}{ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          SDKMANAGER="${'(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
-          test -x "$SDKMANAGER"
-          yes | "$SDKMANAGER" --licenses >/dev/null
-          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Build selected target
-        env:
-          BUILD_TARGET: ${{ inputs.build_target }}
-        run: |
-          test -f gradlew || { echo "::error::Gradle wrapper (gradlew) not found in repository root."; exit 1; }
-          chmod +x gradlew
-          case "$BUILD_TARGET" in
-            debug-apk) TASK=assembleDebug ;;
-            release-apk) TASK=assembleRelease ;;
-            release-aab) TASK=bundleRelease ;;
-            *) echo "::error::Unknown build target"; exit 1 ;;
-          esac
-          ./gradlew --no-daemon "$TASK"
-
-      - name: Upload build outputs
-        uses: actions/upload-artifact@v4
-        with:
-          name: brawl-ssr-${{ inputs.build_target }}
-          path: |
-            **/build/outputs/apk/**/*.apk
-            **/build/outputs/bundle/**/*.aab
-          if-no-files-found: error
-          retention-days: 7
-}(find "${'SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
-          test -x "$SDKMANAGER"
-          yes | "$SDKMANAGER" --licenses >/dev/null
-          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Build selected target
-        env:
-          BUILD_TARGET: ${{ inputs.build_target }}
-        run: |
-          test -f gradlew || { echo "::error::Gradle wrapper (gradlew) not found in repository root."; exit 1; }
-          chmod +x gradlew
-          case "$BUILD_TARGET" in
-            debug-apk) TASK=assembleDebug ;;
-            release-apk) TASK=assembleRelease ;;
-            release-aab) TASK=bundleRelease ;;
-            *) echo "::error::Unknown build target"; exit 1 ;;
-          esac
-          ./gradlew --no-daemon "$TASK"
-
-      - name: Upload build outputs
-        uses: actions/upload-artifact@v4
-        with:
-          name: brawl-ssr-${{ inputs.build_target }}
-          path: |
-            **/build/outputs/apk/**/*.apk
-            **/build/outputs/bundle/**/*.aab
-          if-no-files-found: error
-          retention-days: 7
-}SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
-          test -x "${'SDKMANAGER"
-          yes | "$SDKMANAGER" --licenses >/dev/null
-          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Build selected target
-        env:
-          BUILD_TARGET: ${{ inputs.build_target }}
-        run: |
-          test -f gradlew || { echo "::error::Gradle wrapper (gradlew) not found in repository root."; exit 1; }
-          chmod +x gradlew
-          case "$BUILD_TARGET" in
-            debug-apk) TASK=assembleDebug ;;
-            release-apk) TASK=assembleRelease ;;
-            release-aab) TASK=bundleRelease ;;
-            *) echo "::error::Unknown build target"; exit 1 ;;
-          esac
-          ./gradlew --no-daemon "$TASK"
-
-      - name: Upload build outputs
-        uses: actions/upload-artifact@v4
-        with:
-          name: brawl-ssr-${{ inputs.build_target }}
-          path: |
-            **/build/outputs/apk/**/*.apk
-            **/build/outputs/bundle/**/*.aab
-          if-no-files-found: error
-          retention-days: 7
-}SDKMANAGER"
-          yes | "${'SDKMANAGER" --licenses >/dev/null
-          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Build selected target
-        env:
-          BUILD_TARGET: ${{ inputs.build_target }}
-        run: |
-          test -f gradlew || { echo "::error::Gradle wrapper (gradlew) not found in repository root."; exit 1; }
-          chmod +x gradlew
-          case "$BUILD_TARGET" in
-            debug-apk) TASK=assembleDebug ;;
-            release-apk) TASK=assembleRelease ;;
-            release-aab) TASK=bundleRelease ;;
-            *) echo "::error::Unknown build target"; exit 1 ;;
-          esac
-          ./gradlew --no-daemon "$TASK"
-
-      - name: Upload build outputs
-        uses: actions/upload-artifact@v4
-        with:
-          name: brawl-ssr-${{ inputs.build_target }}
-          path: |
-            **/build/outputs/apk/**/*.apk
-            **/build/outputs/bundle/**/*.aab
-          if-no-files-found: error
-          retention-days: 7
-}SDKMANAGER" --licenses >/dev/null
-          "${'SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Build selected target
-        env:
-          BUILD_TARGET: ${{ inputs.build_target }}
-        run: |
-          test -f gradlew || { echo "::error::Gradle wrapper (gradlew) not found in repository root."; exit 1; }
-          chmod +x gradlew
-          case "$BUILD_TARGET" in
-            debug-apk) TASK=assembleDebug ;;
-            release-apk) TASK=assembleRelease ;;
-            release-aab) TASK=bundleRelease ;;
-            *) echo "::error::Unknown build target"; exit 1 ;;
-          esac
-          ./gradlew --no-daemon "$TASK"
-
-      - name: Upload build outputs
-        uses: actions/upload-artifact@v4
-        with:
-          name: brawl-ssr-${{ inputs.build_target }}
-          path: |
-            **/build/outputs/apk/**/*.apk
-            **/build/outputs/bundle/**/*.aab
-          if-no-files-found: error
-          retention-days: 7
-}SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Build selected target
-        env:
-          BUILD_TARGET: ${'{{ inputs.build_target }}
-        run: |
-          test -f gradlew || { echo "::error::Gradle wrapper (gradlew) not found in repository root."; exit 1; }
-          chmod +x gradlew
-          case "$BUILD_TARGET" in
-            debug-apk) TASK=assembleDebug ;;
-            release-apk) TASK=assembleRelease ;;
-            release-aab) TASK=bundleRelease ;;
-            *) echo "::error::Unknown build target"; exit 1 ;;
-          esac
-          ./gradlew --no-daemon "$TASK"
-
-      - name: Upload build outputs
-        uses: actions/upload-artifact@v4
-        with:
-          name: brawl-ssr-${{ inputs.build_target }}
-          path: |
-            **/build/outputs/apk/**/*.apk
-            **/build/outputs/bundle/**/*.aab
-          if-no-files-found: error
-          retention-days: 7
-}{{ inputs.build_target }}
-        run: |
-          test -f gradlew || { echo "::error::Gradle wrapper (gradlew) not found in repository root."; exit 1; }
-          chmod +x gradlew
-          case "${'BUILD_TARGET" in
-            debug-apk) TASK=assembleDebug ;;
-            release-apk) TASK=assembleRelease ;;
-            release-aab) TASK=bundleRelease ;;
-            *) echo "::error::Unknown build target"; exit 1 ;;
-          esac
-          ./gradlew --no-daemon "$TASK"
-
-      - name: Upload build outputs
-        uses: actions/upload-artifact@v4
-        with:
-          name: brawl-ssr-${{ inputs.build_target }}
-          path: |
-            **/build/outputs/apk/**/*.apk
-            **/build/outputs/bundle/**/*.aab
-          if-no-files-found: error
-          retention-days: 7
-}BUILD_TARGET" in
-            debug-apk) TASK=assembleDebug ;;
-            release-apk) TASK=assembleRelease ;;
-            release-aab) TASK=bundleRelease ;;
-            *) echo "::error::Unknown build target"; exit 1 ;;
-          esac
-          ./gradlew --no-daemon "${'TASK"
-
-      - name: Upload build outputs
-        uses: actions/upload-artifact@v4
-        with:
-          name: brawl-ssr-${{ inputs.build_target }}
-          path: |
-            **/build/outputs/apk/**/*.apk
-            **/build/outputs/bundle/**/*.aab
-          if-no-files-found: error
-          retention-days: 7
-}TASK"
-
-      - name: Upload build outputs
-        uses: actions/upload-artifact@v4
-        with:
-          name: brawl-ssr-${'{{ inputs.build_target }}
-          path: |
-            **/build/outputs/apk/**/*.apk
-            **/build/outputs/bundle/**/*.aab
-          if-no-files-found: error
-          retention-days: 7
-}{{ inputs.build_target }}
+          name: brawl-ssr-${'$'}{{ inputs.build_target }}
           path: |
             **/build/outputs/apk/**/*.apk
             **/build/outputs/bundle/**/*.aab
