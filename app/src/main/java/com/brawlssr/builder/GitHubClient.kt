@@ -209,6 +209,12 @@ class GitHubClient(private val token: String) {
         List(array.length()) { parseRun(array.getJSONObject(it)) }
     }
 
+    suspend fun latestSuccessfulRun(fullName: String, workflowId: Long, branch: String?): GhRun? = withContext(Dispatchers.IO) {
+        val branchPart = if (branch.isNullOrBlank()) "" else "&branch=${enc(branch)}"
+        val array = JSONObject(get(api("/repos/$fullName/actions/workflows/$workflowId/runs?status=success&per_page=1$branchPart"))).optJSONArray("workflow_runs") ?: JSONArray()
+        if (array.length() == 0) null else parseRun(array.getJSONObject(0))
+    }
+
     private fun parseRun(o: JSONObject) = GhRun(
         id = o.optLong("id"),
         title = o.optString("display_title").ifBlank { o.optString("name") },

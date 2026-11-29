@@ -7,6 +7,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -258,7 +261,11 @@ private fun RepoList(session: GitHubSession, onRefresh: () -> Unit, onDisconnect
         }
         session.error?.let { Text(it, color = Danger, fontSize = 12.sp) }
         GhField("Search repositories", filter, { filter = it })
-        val visible = session.repos.filter { filter.isBlank() || it.fullName.contains(filter, ignoreCase = true) }
+        val context = LocalContext.current
+        val pinned = PinStore.list(context, PinStore.REPO)
+        val visible = session.repos
+            .filter { filter.isBlank() || it.fullName.contains(filter, ignoreCase = true) }
+            .sortedByDescending { it.fullName in pinned }
         if (session.loading && session.repos.isEmpty()) repeat(4) { SkeletonCard() }
         if (visible.isEmpty() && !session.loading) Text("No repositories found.", color = Muted, fontSize = 13.sp)
         visible.forEach { r ->
@@ -271,6 +278,8 @@ private fun RepoList(session: GitHubSession, onRefresh: () -> Unit, onDisconnect
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(r.fullName, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f, fill = false))
                     if (r.isPrivate) Icon(Icons.Default.Lock, null, tint = Muted, modifier = Modifier.size(13.dp))
+                    Spacer(Modifier.weight(1f))
+                    PinToggle(PinStore.has(context, PinStore.REPO, r.fullName)) { PinStore.toggle(context, PinStore.REPO, r.fullName) }
                 }
                 if (r.description.isNotBlank()) Text(r.description, color = Muted, fontSize = 12.sp, maxLines = 2)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -283,6 +292,7 @@ private fun RepoList(session: GitHubSession, onRefresh: () -> Unit, onDisconnect
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RepoScreen(
     session: GitHubSession,
@@ -294,6 +304,7 @@ private fun RepoScreen(
     val scope = rememberCoroutineScope()
     var importing by remember { mutableStateOf(false) }
     val client = remember(session.token) { GitHubClient(session.token) }
+    val context = LocalContext.current
 
     LaunchedEffect(repo.fullName) {
         if (session.branches.isEmpty()) {
@@ -311,17 +322,23 @@ private fun RepoScreen(
                 Text(repo.fullName.substringBefore('/'), color = Muted, fontSize = 11.sp)
             }
             if (repo.isPrivate) Pill("Private", Warn) else Pill("Public", Accent)
+            PinToggle(PinStore.has(context, PinStore.REPO, repo.fullName)) { PinStore.toggle(context, PinStore.REPO, repo.fullName) }
         }
 
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            val names = if (session.branches.isEmpty()) listOf(session.branch) else session.branches
+            val names = (if (session.branches.isEmpty()) listOf(session.branch) else session.branches)
+                .sortedByDescending { PinStore.has(context, PinStore.BRANCH, PinStore.branchKey(repo.fullName, it)) }
             names.forEach { name ->
                 val on = name == session.branch
+                val pin = PinStore.has(context, PinStore.BRANCH, PinStore.branchKey(repo.fullName, name))
                 Surface(
-                    Modifier.clickable { session.branch = name },
+                    Modifier.combinedClickable(
+                        onClick = { session.branch = name },
+                        onLongClick = { PinStore.toggle(context, PinStore.BRANCH, PinStore.branchKey(repo.fullName, name)); onMessage(if (pin) "Unpinned $name" else "Pinned $name") }
+                    ),
                     color = if (on) Accent else Panel, shape = RoundedCornerShape(50),
                     border = BorderStroke(1.dp, if (on) Accent else Line)
-                ) { Text("⎇ $name", Modifier.padding(horizontal = 12.dp, vertical = 7.dp), color = if (on) Ink else Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                ) { Text((if (pin) "★ " else "⎇ ") + name, Modifier.padding(horizontal = 12.dp, vertical = 7.dp), color = if (on) Ink else Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
             }
         }
 
@@ -378,4 +395,13 @@ private fun CommitsPane(client: GitHubClient, repo: String, branch: String) {
             }
         }
     }
+}
+
+@Composable
+internal fun PinToggle(pinned: Boolean, onToggle: () -> Unit) {
+    Text(
+        if (pinned) "★" else "☆",
+        Modifier.clickable(onClick = onToggle).padding(horizontal = 6.dp, vertical = 2.dp),
+        color = if (pinned) Accent else Muted, fontSize = 18.sp
+    )
 }
