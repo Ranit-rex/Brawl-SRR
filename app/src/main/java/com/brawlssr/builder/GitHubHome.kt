@@ -366,7 +366,7 @@ private fun RepoScreen(
 
         when (session.repoTab) {
             "Files" -> FilesPane(client, repo.fullName, session.branch, onMessage)
-            "Actions" -> ActionsPane(client, repo.fullName, session.branch, onInstall, onMessage)
+            "Actions" -> ActionsPane(client, repo.fullName, session.branch, repo.defaultBranch, onInstall, onMessage)
             "Issues" -> IssuesPane(client, repo.fullName, repo.defaultBranch, session.branch, pulls = false, onMessage = onMessage)
             "PRs" -> IssuesPane(client, repo.fullName, repo.defaultBranch, session.branch, pulls = true, onMessage = onMessage)
             else -> CommitsPane(client, repo.fullName, session.branch)
