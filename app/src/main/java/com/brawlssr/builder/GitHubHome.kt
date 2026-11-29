@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -537,6 +538,9 @@ private fun AiAssistantPane(repo: String, branch: String) {
                 Text(item.text, color = Color(0xFFD7DDE5), fontSize = 12.sp, lineHeight = 18.sp)
             }
         }
+        chat.lastOrNull { it.role == "assistant" }?.text?.let { answer ->
+            AiCodeApplyCard(client, repo, branch, answer)
+        }
         error?.let { Text(it, color = Danger, fontSize = 11.sp) }
         RowCard {
             OutlinedTextField(
@@ -554,7 +558,7 @@ private fun AiAssistantPane(repo: String, branch: String) {
                     error = null
                     chat.add(AiMessage("user", question))
                     val requestMessages = buildList {
-                        add(AiMessage("system", "You are Brawl SSR's Android development assistant. Help with Android, Kotlin, Java, Jetpack Compose, Gradle and Git. Repository: $repo; branch: $branch. Be precise, explain file paths, and provide complete usable code when asked. Never claim to have inspected files unless their contents were included. You cannot directly edit this repository. Warn about destructive changes and secrets."))
+                        add(AiMessage("system", "You are Brawl SSR's Android development assistant. Help with Android, Kotlin, Java, Jetpack Compose, Gradle and Git. Repository: $repo; branch: $branch. Be precise, explain file paths, and provide complete usable code when asked. Never claim to have inspected files unless their contents were included. You cannot directly edit this repository. For file changes, output File: relative/path followed by a fenced block with the complete file contents. Warn about destructive changes and secrets."))
                         if (sourceContext.isNotBlank()) add(AiMessage("user", "Source/error context:\n${sourceContext.take(24000)}"))
                         addAll(chat.takeLast(12))
                     }
@@ -573,4 +577,54 @@ private fun AiAssistantPane(repo: String, branch: String) {
             if (key.isBlank()) Text("Add an AI provider key in AI settings to start.", color = Warn, fontSize = 10.sp)
         }
     }
+}
+
+
+@Composable
+private fun AiCodeApplyCard(github: GitHubClient, repo: String, branch: String, answer: String) {
+    val scope = rememberCoroutineScope()
+    val match = remember(answer) { Regex("(?s)(?:^|\\n)\\s*File:\\s*([^\\n]+)\\s*\\n\\s*\\x60{3}[^\\n]*\\n(.*?)\\x60{3}").find(answer) }
+    var filePath by remember(answer) { mutableStateOf(match?.groupValues?.get(1)?.trim().orEmpty()) }
+    var code by remember(answer) { mutableStateOf(match?.groupValues?.get(2)?.trimEnd().orEmpty()) }
+    var busy by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf(false) }
+    var status by remember(answer) { mutableStateOf<String?>(null) }
+    if (code.isBlank()) return
+    RowCard {
+        Text("AI CODE REVIEW", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Text("Review and edit the complete file. Nothing is written until you confirm.", color = Muted, fontSize = 11.sp)
+        GhField("Repository file path", filePath, { filePath = it; status = null })
+        OutlinedTextField(value = code, onValueChange = { code = it; status = null },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 420.dp),
+            textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 11.sp),
+            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Accent, unfocusedBorderColor = Line))
+        Text("Commit target: " + repo + " · " + branch, color = Muted, fontSize = 10.sp)
+        status?.let { Text(it, color = if (it.startsWith("Applied")) Accent else Danger, fontSize = 11.sp) }
+        Button(enabled = !busy && filePath.isNotBlank() && code.isNotBlank() && !filePath.startsWith("/") && !filePath.split("/").any { it == ".." },
+            onClick = { confirm = true }, modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink)
+        ) { Text("Review & Apply to GitHub", fontWeight = FontWeight.Bold) }
+    }
+    if (confirm) AlertDialog(
+        onDismissRequest = { if (!busy) confirm = false },
+        title = { Text("Create Git commit?") },
+        text = { Text("This will create or replace " + filePath.trim() + " on " + branch + " in " + repo + ". Review the complete file first.") },
+        confirmButton = {
+            TextButton(enabled = !busy, onClick = {
+                confirm = false
+                busy = true
+                scope.launch {
+                    try {
+                        val existing = try { github.readFile(repo, filePath.trim(), branch) }
+                        catch (e: Exception) { if (e.message.orEmpty().contains("404")) null else throw e }
+                        if (existing != null && existing.text == null) error("File is binary or too large to replace safely.")
+                        github.commitFile(repo, filePath.trim(), branch, "Apply Brawl AI code: " + filePath.trim().substringAfterLast('/'), code, existing?.sha)
+                        status = "Applied successfully. Commit created on " + branch + "."
+                    } catch (e: Exception) { status = e.message ?: "Could not apply file." }
+                    finally { busy = false }
+                }
+            }) { Text("Apply commit") }
+        },
+        dismissButton = { TextButton(onClick = { confirm = false }, enabled = !busy) { Text("Cancel") } }
+    )
 }
