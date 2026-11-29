@@ -234,6 +234,20 @@ internal fun ToolsTab(
             }
         }
 
+        var feelHaptics by remember { mutableStateOf(UiFeel.hapticsOn) }
+        var feelSound by remember { mutableStateOf(UiFeel.soundOn) }
+        SectionCard("FEEL & DISPLAY", "Tap haptics and short sound effects (generated in the app), and a compact layout that fits more on screen.") {
+            TextButton(onClick = { feelHaptics = !feelHaptics; UiFeel.hapticsOn = feelHaptics }) {
+                Text(if (feelHaptics) "☑ Haptic feedback" else "☐ Haptic feedback", color = Accent, fontSize = 12.sp)
+            }
+            TextButton(onClick = { feelSound = !feelSound; UiFeel.soundOn = feelSound }) {
+                Text(if (feelSound) "☑ Sound effects" else "☐ Sound effects", color = Accent, fontSize = 12.sp)
+            }
+            TextButton(onClick = { UiFeel.setCompact(!UiFeel.compact) }) {
+                Text(if (UiFeel.compact) "☑ Compact layout" else "☐ Compact layout", color = Accent, fontSize = 12.sp)
+            }
+        }
+
         SectionCard("BACKUP & RESTORE", "Saves build history, logs and generated APK/AAB files to Downloads/Brawl SSR as a ZIP. Signing keys are not included; export them above.") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = { includeApks = !includeApks }) {

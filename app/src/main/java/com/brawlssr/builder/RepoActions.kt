@@ -153,7 +153,7 @@ internal fun ActionsPane(client: GitHubClient, repo: String, branch: String, onI
             RowCard(onClick = { openRun = if (openRun == run.id) null else run.id }) {
                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(run.title.ifBlank { "Run #${run.number}" }, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, modifier = Modifier.weight(1f))
-                    Pill(statusLabel(run.status, run.conclusion), color)
+                    Pill(statusLabel(run.status, run.conclusion), color, pulse = run.active)
                 }
                 Text("#${run.number} · ⎇ ${run.branch} · ${run.event} · ${run.sha.take(7)} · ${relativeTime(run.createdAt)}", color = Muted, fontSize = 10.sp)
                 if (openRun == run.id) RunDetail(client, repo, run, onInstall, onMessage) { reload++ }

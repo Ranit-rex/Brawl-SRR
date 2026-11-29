@@ -2,6 +2,7 @@ package com.brawlssr.builder
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -66,20 +67,23 @@ internal val Danger = Color(0xFFFF7B72)
 internal val Warn = Color(0xFFE3B341)
 
 @Composable
-internal fun Pill(text: String, color: Color) {
-    Surface(color = color.copy(alpha = 0.16f), shape = RoundedCornerShape(50), border = BorderStroke(1.dp, color.copy(alpha = 0.45f))) {
+internal fun Pill(text: String, color: Color, pulse: Boolean = false) {
+    Surface(Modifier.pulse(pulse), color = color.copy(alpha = 0.16f), shape = RoundedCornerShape(50), border = BorderStroke(1.dp, color.copy(alpha = 0.45f))) {
         Text(text, Modifier.padding(horizontal = 9.dp, vertical = 3.dp), color = color, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
 @Composable
 internal fun RowCard(onClick: (() -> Unit)? = null, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    val shape = RoundedCornerShape(14.dp)
     Column(
         Modifier.fillMaxWidth()
-            .background(Panel, RoundedCornerShape(14.dp))
-            .border(1.dp, Line, RoundedCornerShape(14.dp))
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(14.dp),
+            .appear()
+            .floatingCard()
+            .background(Panel, shape)
+            .border(1.dp, androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color(0xFF444C56), Line)), shape)
+            .then(if (onClick != null) Modifier.pressable(onClick) else Modifier)
+            .padding(if (UiFeel.compact) 10.dp else 14.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
         content = content
     )
@@ -185,25 +189,36 @@ internal fun GitHubTab(
         return
     }
 
-    if (repo == null) {
-        RepoList(
-            session = session,
-            onRefresh = { loadAll() },
-            onDisconnect = {
-                session.repos = emptyList()
-                session.login = null
-                onTokenChanged("")
-            }
-        )
-    } else {
-        RepoScreen(session, repo, onImportToDevice, onInstall, onMessage)
+    androidx.compose.animation.AnimatedContent(
+        targetState = repo,
+        transitionSpec = {
+            val forward = targetState != null
+            val inFrom = if (forward) 1 else -1
+            (androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(300)) { it / 5 * inFrom } + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(260))) togetherWith
+                (androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(220)) { -it / 7 * inFrom } + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160)))
+        },
+        label = "repoScreen"
+    ) { shown ->
+        if (shown == null) {
+            RepoList(
+                session = session,
+                onRefresh = { loadAll() },
+                onDisconnect = {
+                    session.repos = emptyList()
+                    session.login = null
+                    onTokenChanged("")
+                }
+            )
+        } else {
+            RepoScreen(session, shown, onImportToDevice, onInstall, onMessage)
+        }
     }
 }
 
 @Composable
 private fun ConnectScreen(value: String, onValue: (String) -> Unit, loading: Boolean, error: String?, onConnect: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.aurora().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("GitHub,\nin your pocket.", color = Color.White, fontSize = 34.sp, lineHeight = 40.sp, fontWeight = FontWeight.Bold)
             Text(
                 "Connect once and every repository shows up here. Browse and edit files, commit, run your APK workflow and install the result without leaving the app.",
@@ -230,7 +245,7 @@ private fun ConnectScreen(value: String, onValue: (String) -> Unit, loading: Boo
 private fun RepoList(session: GitHubSession, onRefresh: () -> Unit, onDisconnect: () -> Unit) {
     var filter by remember { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth().aurora().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.size(44.dp).background(Accent, CircleShape), contentAlignment = Alignment.Center) {
                 Text((session.login ?: "?").take(1).uppercase(), color = Ink, fontWeight = FontWeight.Bold, fontSize = 18.sp)
             }
@@ -244,6 +259,7 @@ private fun RepoList(session: GitHubSession, onRefresh: () -> Unit, onDisconnect
         session.error?.let { Text(it, color = Danger, fontSize = 12.sp) }
         GhField("Search repositories", filter, { filter = it })
         val visible = session.repos.filter { filter.isBlank() || it.fullName.contains(filter, ignoreCase = true) }
+        if (session.loading && session.repos.isEmpty()) repeat(4) { SkeletonCard() }
         if (visible.isEmpty() && !session.loading) Text("No repositories found.", color = Muted, fontSize = 13.sp)
         visible.forEach { r ->
             RowCard(onClick = {
