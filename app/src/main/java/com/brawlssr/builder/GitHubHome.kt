@@ -2,10 +2,13 @@ package com.brawlssr.builder
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -66,20 +70,23 @@ internal val Danger = Color(0xFFFF7B72)
 internal val Warn = Color(0xFFE3B341)
 
 @Composable
-internal fun Pill(text: String, color: Color) {
-    Surface(color = color.copy(alpha = 0.16f), shape = RoundedCornerShape(50), border = BorderStroke(1.dp, color.copy(alpha = 0.45f))) {
+internal fun Pill(text: String, color: Color, pulse: Boolean = false) {
+    Surface(Modifier.pulse(pulse), color = color.copy(alpha = 0.16f), shape = RoundedCornerShape(50), border = BorderStroke(1.dp, color.copy(alpha = 0.45f))) {
         Text(text, Modifier.padding(horizontal = 9.dp, vertical = 3.dp), color = color, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
 @Composable
 internal fun RowCard(onClick: (() -> Unit)? = null, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    val shape = RoundedCornerShape(14.dp)
     Column(
         Modifier.fillMaxWidth()
-            .background(Panel, RoundedCornerShape(14.dp))
-            .border(1.dp, Line, RoundedCornerShape(14.dp))
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(14.dp),
+            .appear()
+            .floatingCard()
+            .background(Panel, shape)
+            .border(1.dp, androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color(0xFF444C56), Line)), shape)
+            .then(if (onClick != null) Modifier.pressable(onClick) else Modifier)
+            .padding(if (UiFeel.compact) 10.dp else 14.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
         content = content
     )
@@ -185,25 +192,36 @@ internal fun GitHubTab(
         return
     }
 
-    if (repo == null) {
-        RepoList(
-            session = session,
-            onRefresh = { loadAll() },
-            onDisconnect = {
-                session.repos = emptyList()
-                session.login = null
-                onTokenChanged("")
-            }
-        )
-    } else {
-        RepoScreen(session, repo, onImportToDevice, onInstall, onMessage)
+    androidx.compose.animation.AnimatedContent(
+        targetState = repo,
+        transitionSpec = {
+            val forward = targetState != null
+            val inFrom = if (forward) 1 else -1
+            (androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(300)) { it / 5 * inFrom } + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(260))) togetherWith
+                (androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(220)) { -it / 7 * inFrom } + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160)))
+        },
+        label = "repoScreen"
+    ) { shown ->
+        if (shown == null) {
+            RepoList(
+                session = session,
+                onRefresh = { loadAll() },
+                onDisconnect = {
+                    session.repos = emptyList()
+                    session.login = null
+                    onTokenChanged("")
+                }
+            )
+        } else {
+            RepoScreen(session, shown, onImportToDevice, onInstall, onMessage)
+        }
     }
 }
 
 @Composable
 private fun ConnectScreen(value: String, onValue: (String) -> Unit, loading: Boolean, error: String?, onConnect: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.aurora().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("GitHub,\nin your pocket.", color = Color.White, fontSize = 34.sp, lineHeight = 40.sp, fontWeight = FontWeight.Bold)
             Text(
                 "Connect once and every repository shows up here. Browse and edit files, commit, run your APK workflow and install the result without leaving the app.",
@@ -230,7 +248,7 @@ private fun ConnectScreen(value: String, onValue: (String) -> Unit, loading: Boo
 private fun RepoList(session: GitHubSession, onRefresh: () -> Unit, onDisconnect: () -> Unit) {
     var filter by remember { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth().aurora().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.size(44.dp).background(Accent, CircleShape), contentAlignment = Alignment.Center) {
                 Text((session.login ?: "?").take(1).uppercase(), color = Ink, fontWeight = FontWeight.Bold, fontSize = 18.sp)
             }
@@ -243,7 +261,12 @@ private fun RepoList(session: GitHubSession, onRefresh: () -> Unit, onDisconnect
         }
         session.error?.let { Text(it, color = Danger, fontSize = 12.sp) }
         GhField("Search repositories", filter, { filter = it })
-        val visible = session.repos.filter { filter.isBlank() || it.fullName.contains(filter, ignoreCase = true) }
+        val context = LocalContext.current
+        val pinned = PinStore.list(context, PinStore.REPO)
+        val visible = session.repos
+            .filter { filter.isBlank() || it.fullName.contains(filter, ignoreCase = true) }
+            .sortedByDescending { it.fullName in pinned }
+        if (session.loading && session.repos.isEmpty()) repeat(4) { SkeletonCard() }
         if (visible.isEmpty() && !session.loading) Text("No repositories found.", color = Muted, fontSize = 13.sp)
         visible.forEach { r ->
             RowCard(onClick = {
@@ -255,6 +278,8 @@ private fun RepoList(session: GitHubSession, onRefresh: () -> Unit, onDisconnect
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(r.fullName, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f, fill = false))
                     if (r.isPrivate) Icon(Icons.Default.Lock, null, tint = Muted, modifier = Modifier.size(13.dp))
+                    Spacer(Modifier.weight(1f))
+                    PinToggle(PinStore.has(context, PinStore.REPO, r.fullName)) { PinStore.toggle(context, PinStore.REPO, r.fullName) }
                 }
                 if (r.description.isNotBlank()) Text(r.description, color = Muted, fontSize = 12.sp, maxLines = 2)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -267,6 +292,7 @@ private fun RepoList(session: GitHubSession, onRefresh: () -> Unit, onDisconnect
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RepoScreen(
     session: GitHubSession,
@@ -278,6 +304,7 @@ private fun RepoScreen(
     val scope = rememberCoroutineScope()
     var importing by remember { mutableStateOf(false) }
     val client = remember(session.token) { GitHubClient(session.token) }
+    val context = LocalContext.current
 
     LaunchedEffect(repo.fullName) {
         if (session.branches.isEmpty()) {
@@ -295,17 +322,23 @@ private fun RepoScreen(
                 Text(repo.fullName.substringBefore('/'), color = Muted, fontSize = 11.sp)
             }
             if (repo.isPrivate) Pill("Private", Warn) else Pill("Public", Accent)
+            PinToggle(PinStore.has(context, PinStore.REPO, repo.fullName)) { PinStore.toggle(context, PinStore.REPO, repo.fullName) }
         }
 
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            val names = if (session.branches.isEmpty()) listOf(session.branch) else session.branches
+            val names = (if (session.branches.isEmpty()) listOf(session.branch) else session.branches)
+                .sortedByDescending { PinStore.has(context, PinStore.BRANCH, PinStore.branchKey(repo.fullName, it)) }
             names.forEach { name ->
                 val on = name == session.branch
+                val pin = PinStore.has(context, PinStore.BRANCH, PinStore.branchKey(repo.fullName, name))
                 Surface(
-                    Modifier.clickable { session.branch = name },
+                    Modifier.combinedClickable(
+                        onClick = { session.branch = name },
+                        onLongClick = { PinStore.toggle(context, PinStore.BRANCH, PinStore.branchKey(repo.fullName, name)); onMessage(if (pin) "Unpinned $name" else "Pinned $name") }
+                    ),
                     color = if (on) Accent else Panel, shape = RoundedCornerShape(50),
                     border = BorderStroke(1.dp, if (on) Accent else Line)
-                ) { Text("⎇ $name", Modifier.padding(horizontal = 12.dp, vertical = 7.dp), color = if (on) Ink else Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                ) { Text((if (pin) "★ " else "⎇ ") + name, Modifier.padding(horizontal = 12.dp, vertical = 7.dp), color = if (on) Ink else Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
             }
         }
 
@@ -362,4 +395,13 @@ private fun CommitsPane(client: GitHubClient, repo: String, branch: String) {
             }
         }
     }
+}
+
+@Composable
+internal fun PinToggle(pinned: Boolean, onToggle: () -> Unit) {
+    Text(
+        if (pinned) "★" else "☆",
+        Modifier.clickable(onClick = onToggle).padding(horizontal = 6.dp, vertical = 2.dp),
+        color = if (pinned) Accent else Muted, fontSize = 18.sp
+    )
 }

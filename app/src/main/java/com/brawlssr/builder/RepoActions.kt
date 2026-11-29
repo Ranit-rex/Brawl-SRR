@@ -51,35 +51,38 @@ private fun statusLabel(status: String, conclusion: String?): String = when {
     else -> status.replace('_', ' ')
 }
 
-/** Downloads a workflow artifact, extracts APK/AAB files into Downloads/Brawl SSR and returns them. */
-private suspend fun fetchArtifact(context: android.content.Context, client: GitHubClient, repo: String, artifact: GhArtifact): List<DownloadedApk> =
+/** Downloads an artifact into the cache and extracts APKs for preview. AABs and other files are saved straight to Downloads. */
+private suspend fun artifactForPreview(context: android.content.Context, client: GitHubClient, repo: String, artifact: GhArtifact): Pair<List<File>, List<DownloadedApk>> =
     withContext(Dispatchers.IO) {
         val tmp = File(context.cacheDir, "artifact-${artifact.id}.zip")
+        val dir = File(context.cacheDir, "preview").apply { mkdirs() }
+        val apks = mutableListOf<File>()
+        val saved = mutableListOf<DownloadedApk>()
         try {
             client.downloadArtifact(repo, artifact.id, tmp)
-            val saved = mutableListOf<DownloadedApk>()
             ZipInputStream(tmp.inputStream().buffered()).use { zip ->
                 while (true) {
                     val entry = zip.nextEntry ?: break
                     val ext = entry.name.substringAfterLast('.', "").lowercase()
-                    if (!entry.isDirectory && (ext == "apk" || ext == "aab")) {
-                        val name = entry.name.substringAfterLast('/')
-                        val mime = if (ext == "apk") "application/vnd.android.package-archive" else "application/octet-stream"
-                        val uri = saveToDownloads(context, name, mime) { out -> zip.copyTo(out) }
-                        saved += DownloadedApk(uri, name, installable = ext == "apk")
+                    val name = entry.name.substringAfterLast('/')
+                    if (!entry.isDirectory && ext == "apk") {
+                        val out = File(dir, "${artifact.id}-$name")
+                        out.outputStream().use { zip.copyTo(it) }
+                        apks += out
+                    } else if (!entry.isDirectory && ext == "aab") {
+                        val uri = saveToDownloads(context, name, "application/octet-stream") { o -> zip.copyTo(o) }
+                        saved += DownloadedApk(uri, name, installable = false)
                     }
                     zip.closeEntry()
                 }
             }
-            if (saved.isEmpty()) {
+            if (apks.isEmpty() && saved.isEmpty()) {
                 val name = "${artifact.name}.zip"
-                val uri = saveToDownloads(context, name, "application/zip") { out -> tmp.inputStream().use { it.copyTo(out) } }
+                val uri = saveToDownloads(context, name, "application/zip") { o -> tmp.inputStream().use { it.copyTo(o) } }
                 saved += DownloadedApk(uri, name, installable = false)
             }
-            saved
-        } finally {
-            tmp.delete()
-        }
+            apks.toList() to saved.toList()
+        } finally { tmp.delete() }
     }
 
 @Composable
@@ -92,6 +95,45 @@ internal fun ActionsPane(client: GitHubClient, repo: String, branch: String, onI
     var openRun by remember { mutableStateOf<Long?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     var dispatching by remember { mutableStateOf<Long?>(null) }
+    var latestBusy by remember { mutableStateOf<Long?>(null) }
+    var previewQueue by remember { mutableStateOf<List<File>>(emptyList()) }
+    val context = LocalContext.current
+
+    suspend fun openArtifact(art: GhArtifact) {
+        val (apks, saved) = artifactForPreview(context, client, repo, art)
+        if (saved.isNotEmpty()) onMessage("Saved ${saved.joinToString { it.displayName }} to Downloads/Brawl SSR")
+        if (apks.isNotEmpty()) previewQueue = apks
+    }
+
+    fun closePreview() {
+        previewQueue.forEach { it.delete() }
+        previewQueue = emptyList()
+    }
+
+    previewQueue.firstOrNull()?.let { f ->
+        ApkInspectorDialog(
+            file = f,
+            onSave = { file ->
+                scope.launch {
+                    try {
+                        val uri = withContext(Dispatchers.IO) { saveToDownloads(context, file.name.substringAfter('-'), "application/vnd.android.package-archive") { o -> file.inputStream().use { it.copyTo(o) } } }
+                        onMessage("Saved ${file.name.substringAfter('-')} to Downloads/Brawl SSR")
+                        uri.hashCode()
+                    } catch (e: Exception) { onMessage(e.message ?: "Could not save.") }
+                }
+            },
+            onInstall = { file ->
+                scope.launch {
+                    try {
+                        val uri = withContext(Dispatchers.IO) { saveToDownloads(context, file.name.substringAfter('-'), "application/vnd.android.package-archive") { o -> file.inputStream().use { it.copyTo(o) } } }
+                        closePreview()
+                        onInstall(uri)
+                    } catch (e: Exception) { onMessage(e.message ?: "Could not prepare the install.") }
+                }
+            },
+            onClose = { closePreview() }
+        )
+    }
 
     LaunchedEffect(repo, branch, reload) {
         loading = true
@@ -124,6 +166,23 @@ internal fun ActionsPane(client: GitHubClient, repo: String, branch: String, onI
                         Text(wf.name, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                         Text(wf.path, color = Muted, fontSize = 10.sp)
                     }
+                    OutlinedButton(
+                        enabled = latestBusy == null,
+                        onClick = {
+                            scope.launch {
+                                latestBusy = wf.id
+                                try {
+                                    val run = client.latestSuccessfulRun(repo, wf.id, branch)
+                                    if (run == null) onMessage("No successful run of ${wf.name} on $branch yet.")
+                                    else {
+                                        val art = client.listArtifacts(repo, run.id).firstOrNull { !it.expired }
+                                        if (art == null) onMessage("The latest successful run has no downloadable artifact.") else openArtifact(art)
+                                    }
+                                } catch (e: Exception) { onMessage(e.message ?: "Download failed.") } finally { latestBusy = null }
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp)
+                    ) { Text(if (latestBusy == wf.id) "…" else "⬇ Latest", color = Accent, fontSize = 12.sp) }
                     Button(
                         enabled = dispatching == null && wf.state == "active",
                         onClick = {
@@ -153,18 +212,17 @@ internal fun ActionsPane(client: GitHubClient, repo: String, branch: String, onI
             RowCard(onClick = { openRun = if (openRun == run.id) null else run.id }) {
                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(run.title.ifBlank { "Run #${run.number}" }, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, modifier = Modifier.weight(1f))
-                    Pill(statusLabel(run.status, run.conclusion), color)
+                    Pill(statusLabel(run.status, run.conclusion), color, pulse = run.active)
                 }
                 Text("#${run.number} · ⎇ ${run.branch} · ${run.event} · ${run.sha.take(7)} · ${relativeTime(run.createdAt)}", color = Muted, fontSize = 10.sp)
-                if (openRun == run.id) RunDetail(client, repo, run, onInstall, onMessage) { reload++ }
+                if (openRun == run.id) RunDetail(client, repo, run, ::openArtifact, onMessage) { reload++ }
             }
         }
     }
 }
 
 @Composable
-private fun RunDetail(client: GitHubClient, repo: String, run: GhRun, onInstall: (Uri) -> Unit, onMessage: (String) -> Unit, onChanged: () -> Unit) {
-    val context = LocalContext.current
+private fun RunDetail(client: GitHubClient, repo: String, run: GhRun, openArtifact: suspend (GhArtifact) -> Unit, onMessage: (String) -> Unit, onChanged: () -> Unit) {
     val scope = rememberCoroutineScope()
     var jobs by remember { mutableStateOf<List<GhJob>>(emptyList()) }
     var artifacts by remember { mutableStateOf<List<GhArtifact>>(emptyList()) }
@@ -224,12 +282,7 @@ private fun RunDetail(client: GitHubClient, repo: String, run: GhRun, onInstall:
                         scope.launch {
                             busy = true
                             try {
-                                val files = fetchArtifact(context, client, repo, art)
-                                val apk = files.firstOrNull { it.installable }
-                                if (apk != null) {
-                                    onMessage("Saved ${apk.displayName} to Downloads/Brawl SSR")
-                                    onInstall(apk.uri)
-                                } else onMessage("Saved ${files.joinToString { it.displayName }} to Downloads/Brawl SSR")
+                                openArtifact(art)
                             } catch (e: Exception) { onMessage(e.message ?: "Download failed.") } finally { busy = false }
                         }
                     },
@@ -237,7 +290,7 @@ private fun RunDetail(client: GitHubClient, repo: String, run: GhRun, onInstall:
                     shape = RoundedCornerShape(10.dp)
                 ) {
                     Text(
-                        (if (art.expired) "Expired · " else "⬇  ") + art.name + "  (${maxOf(1L, art.sizeBytes / 1024)} KB)" + if (!art.expired) "  → download & install" else "",
+                        (if (art.expired) "Expired · " else "⬇  ") + art.name + "  (${maxOf(1L, art.sizeBytes / 1024)} KB)" + if (!art.expired) "  → preview & install" else "",
                         color = if (art.expired) Muted else Accent, fontSize = 11.sp
                     )
                 }

@@ -30,6 +30,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.launch
 
 /** Edit state for the file dialog: [sha] is null for a file that does not exist yet. */
@@ -49,6 +53,22 @@ internal fun FilesPane(client: GitHubClient, repo: String, branch: String, onMes
     var editor by remember { mutableStateOf<EditorState?>(null) }
     var commitMessage by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
+    var previewOf by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val context = LocalContext.current
+
+    fun openFile(filePath: String, name: String) {
+        scope.launch {
+            try {
+                val file = client.readFile(repo, filePath, branch)
+                commitMessage = "Update $name via Brawl SSR"
+                editor = EditorState(
+                    path = file.path, sha = file.sha,
+                    binaryNote = if (file.text == null) "This file is binary or larger than 1 MB, so it cannot be edited here." else null,
+                    initial = file.text.orEmpty()
+                )
+            } catch (ex: Exception) { onMessage(ex.message ?: "Could not open the file.") }
+        }
+    }
 
     LaunchedEffect(repo, branch, path, reload) {
         loading = true
@@ -79,22 +99,31 @@ internal fun FilesPane(client: GitHubClient, repo: String, branch: String, onMes
         if (path.isNotEmpty()) {
             RowCard(onClick = { path = path.substringBeforeLast('/', "") }) { Text("⬆  ..", color = Color.White, fontSize = 13.sp) }
         }
-        entries.forEach { e ->
-            RowCard(onClick = {
-                if (e.isDir) path = e.path else scope.launch {
-                    try {
-                        val file = client.readFile(repo, e.path, branch)
-                        commitMessage = "Update ${e.name} via Brawl SSR"
-                        editor = EditorState(
-                            path = file.path, sha = file.sha,
-                            binaryNote = if (file.text == null) "This file is binary or larger than 1 MB, so it cannot be edited here." else null,
-                            initial = file.text.orEmpty()
-                        )
-                    } catch (ex: Exception) { onMessage(ex.message ?: "Could not open the file.") }
+        val pins = PinStore.list(context, PinStore.FILE).mapNotNull { k ->
+            val parts = k.split("|")
+            if (parts.size == 4 && parts[0] == repo && parts[1] == branch) parts[2] to (parts[3] == "d") else null
+        }
+        if (pins.isNotEmpty()) {
+            Text("PINNED", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+            pins.forEach { (pinPath, isDir) ->
+                RowCard(onClick = { if (isDir) path = pinPath else openFile(pinPath, pinPath.substringAfterLast('/')) }) {
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Text((if (isDir) "📁  " else "📄  ") + pinPath, color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        PinToggle(true) { PinStore.toggle(context, PinStore.FILE, PinStore.fileKey(repo, branch, pinPath, isDir)) }
+                    }
                 }
-            }) {
-                Text((if (e.isDir) "📁  " else "📄  ") + e.name, color = Color.White, fontSize = 13.sp)
-                if (!e.isDir) Text("${maxOf(1L, e.size / 1024)} KB", color = Muted, fontSize = 10.sp)
+            }
+        }
+        entries.sortedByDescending { PinStore.has(context, PinStore.FILE, PinStore.fileKey(repo, branch, it.path, it.isDir)) }.forEach { e ->
+            RowCard(onClick = { if (e.isDir) path = e.path else openFile(e.path, e.name) }) {
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text((if (e.isDir) "📁  " else "📄  ") + e.name, color = Color.White, fontSize = 13.sp)
+                        if (!e.isDir) Text("${maxOf(1L, e.size / 1024)} KB", color = Muted, fontSize = 10.sp)
+                    }
+                    val key = PinStore.fileKey(repo, branch, e.path, e.isDir)
+                    PinToggle(PinStore.has(context, PinStore.FILE, key)) { PinStore.toggle(context, PinStore.FILE, key) }
+                }
             }
         }
         if (!loading && entries.isEmpty() && error == null) Text("Empty folder", color = Muted, fontSize = 12.sp)
@@ -144,6 +173,9 @@ internal fun FilesPane(client: GitHubClient, repo: String, branch: String, onMes
             },
             dismissButton = {
                 Row {
+                    if (state.binaryNote == null && UiParsers.analyze(state.path.ifBlank { state.pathInput }, state.text) != null) {
+                        TextButton(onClick = { previewOf = state.path.ifBlank { state.pathInput } to state.text }) { Text("Preview", color = Accent) }
+                    }
                     if (!isNew) TextButton(enabled = !saving, onClick = {
                         scope.launch {
                             saving = true
@@ -160,4 +192,53 @@ internal fun FilesPane(client: GitHubClient, repo: String, branch: String, onMes
             }
         )
     }
+
+    previewOf?.let { (name, text) -> CodePreviewDialog(name, text) { previewOf = null } }
+}
+
+@Composable
+private fun CodePreviewDialog(name: String, text: String, onClose: () -> Unit) {
+    val ui = remember(name, text) { UiParsers.analyze(name, text) }
+    AlertDialog(
+        onDismissRequest = onClose,
+        containerColor = Panel,
+        title = { Text("Preview · ${name.substringAfterLast('/')}", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp) },
+        text = {
+            Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (ui == null) {
+                    Text("No visual structure found in this file.", color = Muted, fontSize = 12.sp)
+                } else {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ui.technology.forEach { Pill(it, Accent) }
+                    }
+                    if (ui.screens.isNotEmpty()) {
+                        Text("SCREENS / COMPONENTS", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                        Text(ui.screens.take(30).joinToString("  ·  "), color = Color(0xFFC9D1D9), fontSize = 12.sp)
+                    }
+                    if (ui.counts.isNotEmpty()) {
+                        Text("ELEMENTS", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                        Text(ui.counts.entries.joinToString("  ·  ") { "${it.key} ${it.value}" }, color = Color(0xFFC9D1D9), fontSize = 12.sp)
+                    }
+                    if (ui.html != null) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 320.dp, max = 420.dp),
+                            factory = { c ->
+                                android.webkit.WebView(c).apply {
+                                    settings.javaScriptEnabled = false
+                                    setBackgroundColor(android.graphics.Color.WHITE)
+                                }
+                            },
+                            update = { it.loadDataWithBaseURL(null, ui.html, "text/html", "utf-8", null) }
+                        )
+                    } else if (ui.root != null) {
+                        PhonePreview(ui.root)
+                    } else {
+                        Text("Structure detected, but there is no layout tree to draw for this technology.", color = Muted, fontSize = 12.sp)
+                    }
+                    Text("Approximate drawing from the source. Colors, data and logic are not run.", color = Muted, fontSize = 10.sp)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("Close", color = Accent) } }
+    )
 }

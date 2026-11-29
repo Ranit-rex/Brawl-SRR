@@ -7,6 +7,21 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Density
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -48,13 +63,36 @@ internal val Muted = Color(0xFF8B949E)
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        UiFeel.init(this)
         window.statusBarColor = android.graphics.Color.rgb(13, 17, 23)
         window.navigationBarColor = android.graphics.Color.rgb(22, 27, 34)
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Ink, surface = Panel)) {
-                BrawlApp()
+            val base = LocalDensity.current
+            val density = if (UiFeel.compact) Density(base.density * 0.9f, base.fontScale * 0.94f) else base
+            CompositionLocalProvider(LocalDensity provides density) {
+                MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Ink, surface = Panel)) {
+                    BrawlApp()
+                }
             }
         }
+    }
+
+    private var downX = 0f
+    private var downY = 0f
+    private var downTime = 0L
+
+    /** Light tick (haptic and sound) for every clean tap anywhere in the app. */
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { downX = ev.x; downY = ev.y; downTime = ev.eventTime }
+            MotionEvent.ACTION_UP -> {
+                val slop = ViewConfiguration.get(this).scaledTouchSlop
+                if (kotlin.math.abs(ev.x - downX) < slop && kotlin.math.abs(ev.y - downY) < slop && ev.eventTime - downTime < 300) {
+                    UiFeel.tick(window.decorView)
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
     }
 }
 
@@ -76,16 +114,26 @@ private fun BrawlApp() {
     val buildClient = remember { BuildClient(context) }
     var tab by remember { mutableStateOf("GitHub") }
     var message by remember { mutableStateOf<String?>(null) }
+    val view = LocalView.current
+    LaunchedEffect(message) {
+        message?.let { m ->
+            val bad = listOf("failed", "error", "could not", "denied", "rejected", "not found", "conflict", "cannot").any { m.contains(it, ignoreCase = true) }
+            if (bad) UiFeel.error(view) else UiFeel.success(view)
+        }
+    }
 
     Scaffold(
         containerColor = Ink,
         bottomBar = {
             NavigationBar(containerColor = Panel) {
-                listOf("GitHub" to Icons.Default.Code, "Device" to Icons.Default.PhoneAndroid).forEach { (name, icon) ->
+                listOf("GitHub" to Icons.Default.Code, "Device" to Icons.Default.PhoneAndroid).forEach { (name, navIcon) ->
                     NavigationBarItem(
                         selected = tab == name,
                         onClick = { tab = name },
-                        icon = { Icon(icon, null) },
+                        icon = {
+                            val bounce by animateFloatAsState(if (tab == name) 1.2f else 1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium), label = "navBounce")
+                            Icon(navIcon, null, Modifier.graphicsLayer { scaleX = bounce; scaleY = bounce })
+                        },
                         label = { Text(name, fontWeight = FontWeight.SemiBold) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = Ink, selectedTextColor = Accent, indicatorColor = Accent,
@@ -97,7 +145,12 @@ private fun BrawlApp() {
         }
     ) { inner ->
         Box(Modifier.padding(inner)) {
-            if (tab == "GitHub") {
+          AnimatedContent(
+            targetState = tab,
+            transitionSpec = { (fadeIn(tween(240)) + slideInVertically(tween(280)) { it / 24 }) togetherWith fadeOut(tween(120)) },
+            label = "tabs"
+          ) { currentTab ->
+            if (currentTab == "GitHub") {
                 Surface(Modifier.fillMaxSize(), color = Ink) {
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
                         GitHubTab(
@@ -121,6 +174,7 @@ private fun BrawlApp() {
             } else {
                 DeviceScreen()
             }
+          }
         }
     }
 
@@ -169,6 +223,7 @@ private fun DeviceScreen() {
     var message by remember { mutableStateOf<String?>(null) }
     var liveLog by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+    val feelView = LocalView.current
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     LaunchedEffect(Unit) {
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
@@ -447,6 +502,7 @@ private fun DeviceScreen() {
                                 }
                                 saveRun(run)
                                 status = if (run.conclusion == "success") "Build successful" else "Build failed"
+                                UiFeel.result(feelView, run.conclusion == "success")
                                 details = if (run.conclusion == "success") "${selectedTask.label} built on this phone. Open History to save it to Downloads." else "Compilation failed. Open History → Logs to inspect the error and the diagnosis."
                                 selectedTab = "History"
                             } catch (e: Exception) {
