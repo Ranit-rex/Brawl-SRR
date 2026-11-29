@@ -22,7 +22,8 @@ Toolchain files, Gradle caches, build logs, history and generated APKs are store
 
 ## Features (v1.3.0)
 
-- **GitHub integration**: sign in with a personal access token (stored encrypted), browse your repositories (private included), pick a branch or an exact commit, and build it. Public repos also work by URL without a token.
+- **GitHub integration**: sign in with a personal access token (stored encrypted), browse your repositories (private included), pick a branch or an exact commit, and import projects to build on-device.
+- **Cloud Builds**: install a one-time GitHub Actions workflow into a repository's default branch, then trigger Debug APK, Release APK or Release AAB builds on a selected branch and download the artifacts from the Actions tab. Public repos also work by URL without a token.
 - **Build targets**: Debug APK, Release APK, Release AAB.
 - **Signing manager** (Tools tab): create a PKCS12 key with the on-device keytool, or import `.jks`/`.p12`. Passwords are encrypted with the Android Keystore; export the keystore to Downloads so it survives an uninstall. Release builds are signed through a Gradle init script that receives credentials via environment variables only.
 - **Package conflict detection**: before installing, the APK's signing key and version are compared with any installed copy of the same package.
@@ -35,12 +36,12 @@ Toolchain files, Gradle caches, build logs, history and generated APKs are store
 
 ## Not implemented yet
 
-Cloud builds, Play Store publishing and subscriptions. These need a backend, accounts or background-execution work and are still roadmap items.
+Play Store publishing and subscriptions. These need publishing credentials, account integration and payment/backend work and remain roadmap items.
 
 ## Requirements and limitations
 
 - ARM64 Android device; recommended 8 GB RAM and at least 3 GB free storage for toolchain, Gradle caches and projects.
-- Internet is needed for the one-time toolchain download and for Gradle/Maven dependencies on first build. Compilation itself runs on-device.
+- Internet is needed for the one-time toolchain download and for Gradle/Maven dependencies on first build. Compilation itself runs on-device. Cloud Builds require a GitHub token with repository write and Actions workflow permissions, plus GitHub Actions enabled for the target repository.
 - Large Android projects may take several minutes and can be terminated by Android if the device is low on memory.
 - Build targets: Debug APK (`assembleDebug`), Release APK (`assembleRelease`) and Release AAB (`bundleRelease`).
 - Only build ZIPs from sources you trust: Gradle build scripts execute code locally with the app's permissions.
