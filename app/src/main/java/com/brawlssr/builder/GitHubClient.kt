@@ -117,6 +117,29 @@ class GitHubClient(private val token: String) {
         List(array.length()) { array.getJSONObject(it).optString("name") }
     }
 
+    /** Creates a branch from an existing branch or commit SHA. */
+    suspend fun createBranch(fullName: String, newBranch: String, sourceRef: String): String = withContext(Dispatchers.IO) {
+        require(newBranch.matches(Regex("[A-Za-z0-9._/-]{1,200}")) && !newBranch.startsWith("/") &&
+            !newBranch.endsWith("/") && !newBranch.contains("..") && !newBranch.contains("//")) {
+            "Enter a valid branch name."
+        }
+        val sourceSha = latestSha(fullName, sourceRef)
+        val result = JSONObject(call("POST", api("/repos/$fullName/git/refs"),
+            JSONObject().put("ref", "refs/heads/$newBranch").put("sha", sourceSha)))
+        result.optJSONObject("object")?.optString("sha").orEmpty().ifBlank { sourceSha }
+    }
+
+    /** Merges [headBranch] into [baseBranch]. GitHub rejects conflicts without changing either branch. */
+    suspend fun mergeBranch(fullName: String, baseBranch: String, headBranch: String, message: String): String =
+        withContext(Dispatchers.IO) {
+            require(baseBranch.isNotBlank() && headBranch.isNotBlank() && baseBranch != headBranch) {
+                "Choose two different branches."
+            }
+            val result = JSONObject(call("POST", api("/repos/$fullName/merges"),
+                JSONObject().put("base", baseBranch).put("head", headBranch).put("commit_message", message)))
+            result.optString("sha").ifBlank { error("GitHub did not return the merge commit SHA.") }
+        }
+
     suspend fun latestSha(fullName: String, branch: String): String = withContext(Dispatchers.IO) {
         val array = JSONArray(get(api("/repos/$fullName/commits?sha=${enc(branch)}&per_page=1")))
         if (array.length() == 0) error("No commits found on $fullName@$branch.")
