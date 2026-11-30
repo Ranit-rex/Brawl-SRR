@@ -103,7 +103,10 @@ internal fun ToolsTab(
             profiles.forEach { p ->
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("${p.name}  ·  alias ${p.alias}  ·  ${p.storeType.uppercase()}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(enabled = !busy, onClick = { launchOp { signing.verifyProfile(p) } }, shape = RoundedCornerShape(10.dp)) {
+                            Text("Verify", color = Accent, fontSize = 11.sp)
+                        }
                         OutlinedButton(enabled = !busy, onClick = { launchOp { "Keystore exported to Downloads/Brawl SSR: ${signing.exportKeystore(p).displayName}" } }, shape = RoundedCornerShape(10.dp)) {
                             Text("Export", color = Accent, fontSize = 11.sp)
                         }
