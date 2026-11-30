@@ -213,6 +213,51 @@ class GitHubClient(private val token: String) {
         "Pushed ${changes.size} file(s) to $fullName ($branch) · ${sha.take(7)}. Skipped $skipped binary/large files. Deleted files are not pushed."
     }
 
+    /** Safely pulls remote text files that do not exist locally; conflicting local files are preserved. */
+    suspend fun pullMissingFiles(fullName: String, branch: String, root: File): String = withContext(Dispatchers.IO) {
+        require(root.isDirectory) { "Choose a valid local project folder." }
+        val headSha = latestSha(fullName, branch)
+        val tree = JSONObject(get(api("/repos/$fullName/git/trees/$headSha?recursive=1"))).optJSONArray("tree")
+            ?: error("GitHub did not return a repository tree.")
+        require(tree.length() <= 5000) { "Repository is too large for a safe pull (over 5,000 entries)." }
+        var created = 0
+        var identical = 0
+        var conflicts = 0
+        var skipped = 0
+        for (i in 0 until tree.length()) {
+            val item = tree.getJSONObject(i)
+            if (item.optString("type") != "blob") continue
+            val path = item.optString("path")
+            if (path.isBlank() || path.startsWith("/") || path.contains(92.toChar()) ||
+                path.split("/").any { it.isBlank() || it == "." || it == ".." } ||
+                path.split("/").any { it in setOf(".git", ".gradle", "build", ".idea", ".kotlin") } ||
+                item.optLong("size") > 1_000_000L) { skipped++; continue }
+            val target = File(root, path)
+            if (!target.canonicalPath.startsWith(root.canonicalPath + File.separator)) { skipped++; continue }
+            if (target.exists()) {
+                if (target.isFile && target.length() <= 1_000_000L) {
+                    val bytes = target.readBytes()
+                    val header = "blob ${bytes.size}\u0000".toByteArray(Charsets.UTF_8)
+                    val digest = java.security.MessageDigest.getInstance("SHA-1")
+                    digest.update(header)
+                    val localSha = digest.digest(bytes).joinToString("") { "%02x".format(it) }
+                    if (localSha == item.optString("sha")) identical++ else conflicts++
+                } else conflicts++
+                continue
+            }
+            val blob = JSONObject(get(api("/repos/$fullName/git/blobs/${item.optString("sha")}")))
+            if (blob.optString("encoding") != "base64") { skipped++; continue }
+            val bytes = Base64.decode(blob.optString("content"), Base64.DEFAULT)
+            if (bytes.any { it == 0.toByte() }) { skipped++; continue }
+            val content = String(bytes, Charsets.UTF_8)
+            if (!content.toByteArray(Charsets.UTF_8).contentEquals(bytes)) { skipped++; continue }
+            target.parentFile?.mkdirs()
+            target.writeBytes(bytes)
+            created++
+        }
+        "Pulled $created new file(s) from $fullName@$branch. $identical already matched, $conflicts local conflict(s) preserved, $skipped binary/large/unsafe file(s) skipped. Existing files are never overwritten."
+    }
+
     suspend fun latestSha(fullName: String, branch: String): String = withContext(Dispatchers.IO) {
         val array = JSONArray(get(api("/repos/$fullName/commits?sha=${enc(branch)}&per_page=1")))
         if (array.length() == 0) error("No commits found on $fullName@$branch.")
