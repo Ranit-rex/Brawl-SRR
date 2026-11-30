@@ -177,13 +177,31 @@ internal fun FilesPane(client: GitHubClient, repo: String, branch: String, onMes
                     if (state.binaryNote != null) {
                         Text(state.binaryNote, color = Warn, fontSize = 12.sp)
                     } else {
-                        OutlinedTextField(
-                            value = state.text,
-                            onValueChange = { state.text = it },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp, max = 340.dp),
-                            textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = Color.White),
-                            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Accent, unfocusedBorderColor = Line, cursorColor = Accent)
-                        )
+                        val lineCount = state.text.count { it == '\\n' } + 1
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Column(
+                                Modifier.width(30.dp).heightIn(min = 200.dp, max = 340.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                horizontalAlignment = androidx.compose.ui.Alignment.End
+                            ) {
+                                Text(
+                                    (1..lineCount).joinToString("\\n") { it.toString() },
+                                    modifier = Modifier.padding(top = 14.dp),
+                                    color = Muted,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    lineHeight = 16.sp
+                                )
+                            }
+                            OutlinedTextField(
+                                value = state.text,
+                                onValueChange = { state.text = it },
+                                modifier = Modifier.weight(1f).heightIn(min = 200.dp, max = 340.dp),
+                                textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp, color = Color.White),
+                                visualTransformation = CodeEditorStyle(),
+                                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Accent, unfocusedBorderColor = Line, cursorColor = Accent)
+                            )
+                        }
                     }
                     GhField("Commit message", commitMessage, { commitMessage = it })
                     Text("Commits directly to $branch.", color = Muted, fontSize = 10.sp)
