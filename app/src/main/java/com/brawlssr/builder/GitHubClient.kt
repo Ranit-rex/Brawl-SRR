@@ -174,6 +174,34 @@ class GitHubClient(private val token: String) {
             Unit
         }
 
+    /** Commits multiple text files together using Git Database APIs and advances the branch once. */
+    suspend fun commitFiles(fullName: String, branch: String, message: String, files: List<Pair<String, String>>) = withContext(Dispatchers.IO) {
+        require(files.isNotEmpty()) { "No files to commit." }
+        require(files.map { it.first }.distinct().size == files.size) { "Duplicate file paths are not allowed." }
+        val refPath = "/repos/$fullName/git/ref/heads/${encPath(branch)}"
+        val ref = JSONObject(get(api(refPath)))
+        val parentSha = ref.getJSONObject("object").optString("sha")
+        if (parentSha.isBlank()) error("Could not resolve branch head.")
+        val parent = JSONObject(get(api("/repos/$fullName/git/commits/$parentSha")))
+        val baseTree = parent.getJSONObject("tree").optString("sha")
+        val entries = JSONArray()
+        for ((path, content) in files) {
+            val blob = JSONObject(call("POST", api("/repos/$fullName/git/blobs"),
+                JSONObject().put("content", Base64.encodeToString(content.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)).put("encoding", "base64")))
+            entries.put(JSONObject().put("path", path).put("mode", "100644").put("type", "blob").put("sha", blob.optString("sha")))
+        }
+        val tree = JSONObject(call("POST", api("/repos/$fullName/git/trees"),
+            JSONObject().put("base_tree", baseTree).put("tree", entries)))
+        val treeSha = tree.optString("sha")
+        if (treeSha.isBlank()) error("GitHub did not create the commit tree.")
+        val commit = JSONObject(call("POST", api("/repos/$fullName/git/commits"),
+            JSONObject().put("message", message).put("tree", treeSha).put("parents", JSONArray().put(parentSha))))
+        val commitSha = commit.optString("sha")
+        if (commitSha.isBlank()) error("GitHub did not create the commit.")
+        call("PATCH", api(refPath), JSONObject().put("sha", commitSha).put("force", false))
+        commitSha
+    }
+
     suspend fun deleteFile(fullName: String, path: String, branch: String, message: String, sha: String) =
         withContext(Dispatchers.IO) {
             call("DELETE", api("/repos/$fullName/contents/${encPath(path)}"), JSONObject().put("message", message).put("sha", sha).put("branch", branch))
