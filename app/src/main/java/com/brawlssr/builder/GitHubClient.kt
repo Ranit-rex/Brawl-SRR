@@ -354,6 +354,87 @@ jobs:
         deleteFile(fullName, path, branch, "Disable Brawl SSR automatic push builds", existing.sha)
         true
     }
+    /** Installs a cloud Android Emulator smoke-test workflow without overwriting user files. */
+    suspend fun installDeviceTestWorkflow(fullName: String, branch: String): Boolean = withContext(Dispatchers.IO) {
+        val path = ".github/workflows/brawl-ssr-device-test.yml"
+        try {
+            readFile(fullName, path, branch)
+            return@withContext false
+        } catch (e: Exception) {
+            if (!e.message.orEmpty().contains("Not found (404)")) throw e
+        }
+        val workflow = """
+# Managed by Brawl SSR. Runs an Android Emulator install/launch smoke test.
+name: Brawl SSR Device Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_level:
+        description: Android version for the cloud emulator
+        required: true
+        type: choice
+        options:
+          - '35'
+          - '33'
+          - '30'
+
+permissions:
+  contents: read
+
+jobs:
+  emulator-smoke-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build and launch on Android Emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ inputs.api_level }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          script: |
+            chmod +x gradlew
+            ./gradlew --no-daemon assembleDebug installDebug
+            adb shell monkey -p com.brawlssr.builder 1
+            sleep 8
+            adb shell dumpsys activity activities > emulator-activity.txt
+            adb logcat -d -t 5000 > emulator-logcat.txt
+            adb exec-out screencap -p > emulator-screenshot.png
+            grep -q 'com.brawlssr.builder' emulator-activity.txt
+
+      - name: Upload emulator evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: brawl-ssr-emulator-${{ github.run_number }}
+          path: |
+            emulator-activity.txt
+            emulator-logcat.txt
+            emulator-screenshot.png
+            app/build/outputs/apk/debug/*.apk
+          if-no-files-found: warn
+          retention-days: 7
+        """.trimIndent()
+        commitFile(fullName, path, branch, "Add Brawl SSR cloud Android emulator smoke test", workflow, null)
+        true
+    }
+
     /** Installs the Brawl SSR cloud builder on the selected branch without overwriting an existing workflow. */
     suspend fun installCloudBuildWorkflow(fullName: String, branch: String): Boolean = withContext(Dispatchers.IO) {
         val path = ".github/workflows/brawl-ssr-cloud-build.yml"
