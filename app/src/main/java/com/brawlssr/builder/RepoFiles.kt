@@ -195,7 +195,7 @@ internal fun FilesPane(client: GitHubClient, repo: String, branch: String, onMes
                         val target = (if (isNew) state.pathInput else state.path).trim()
                         if (target.isBlank() || target.endsWith("/") || target.startsWith("/") ||
                             target.split("/").any { it.isBlank() || it == "." || it == ".." } ||
-                            target.contains("\\\\")) {
+                            target.contains("\\")) {
                             onMessage("Enter a safe relative file path. '..', '.', empty segments and absolute paths are not allowed.")
                             return@TextButton
                         }
