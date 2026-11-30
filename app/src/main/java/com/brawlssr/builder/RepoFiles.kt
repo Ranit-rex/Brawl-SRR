@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
@@ -215,7 +217,7 @@ internal fun FilesPane(client: GitHubClient, repo: String, branch: String, onMes
                     if (state.binaryNote != null) {
                         Text(state.binaryNote, color = Warn, fontSize = 12.sp)
                     } else {
-                        val lineCount = state.text.count { it == '\\n' } + 1
+                        val lineCount = state.text.count { it == '\n' } + 1
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Column(
                                 Modifier.width(30.dp).heightIn(min = 200.dp, max = 340.dp)
@@ -223,7 +225,7 @@ internal fun FilesPane(client: GitHubClient, repo: String, branch: String, onMes
                                 horizontalAlignment = androidx.compose.ui.Alignment.End
                             ) {
                                 Text(
-                                    (1..lineCount).joinToString("\\n") { it.toString() },
+                                    (1..lineCount).joinToString("\n") { it.toString() },
                                     modifier = Modifier.padding(top = 14.dp),
                                     color = Muted,
                                     fontFamily = FontFamily.Monospace,
