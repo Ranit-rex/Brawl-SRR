@@ -282,6 +282,8 @@ private fun DeviceScreen() {
 
             if (selectedTab == "APKs") {
                 ApkLibraryScreen(onMessage = { message = it })
+            } else if (selectedTab == "Publish") {
+                PublishManagerScreen(onMessage = { message = it })
             } else if (selectedTab == "Build") {
                 Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Text("Build on your phone.", color = Color.White, fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.SemiBold)
