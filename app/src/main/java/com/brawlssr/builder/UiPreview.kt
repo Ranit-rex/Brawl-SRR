@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -225,16 +226,51 @@ private val subtle = Color(0xFF6E7781)
 private val primary = Color(0xFF2F6FED)
 
 /** Draws the [root] on a light "phone screen" so a layout or screen can be judged at a glance. */
+private fun previewColor(value: String?, fallback: Color): Color {
+    if (value.isNullOrBlank()) return fallback
+    return try {
+        Color(android.graphics.Color.parseColor(value.trim().substringBefore('/')))
+    } catch (_: Exception) {
+        when (value.trim().lowercase()) {
+            "white" -> Color.White
+            "black" -> Color.Black
+            "transparent" -> Color.Transparent
+            else -> fallback
+        }
+    }
+}
+
 @Composable
 fun PhonePreview(root: UiNode) {
+    val screenColor = previewColor(root.attrs["background"], phoneBg)
     Column(
         Modifier.fillMaxWidth()
-            .background(phoneBg, RoundedCornerShape(22.dp))
+            .background(Color(0xFF101318), RoundedCornerShape(22.dp))
             .border(3.dp, Color(0xFF3D444D), RoundedCornerShape(22.dp))
-            .padding(horizontal = 14.dp, vertical = 16.dp),
+            .padding(horizontal = 8.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        RenderNode(root, 0)
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text("9:41", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+            Text("●  ▮▮  ▰", color = Color.White, fontSize = 9.sp)
+        }
+        Column(
+            Modifier.fillMaxWidth().weight(1f, fill = false)
+                .background(screenColor, RoundedCornerShape(12.dp))
+                .padding(horizontal = 10.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            RenderNode(root, 0)
+        }
+        Box(
+            Modifier.fillMaxWidth().padding(vertical = 2.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(Modifier.size(width = 72.dp, height = 4.dp).background(Color(0xFFB8BEC8), RoundedCornerShape(4.dp)))
+        }
     }
 }
 
@@ -252,7 +288,7 @@ private fun RenderNode(n: UiNode, depth: Int) {
         }
         tag.contains("Button", true) || tag == "TouchableOpacity" -> {
             val label = text.ifBlank { n.attrs["title"].orEmpty().ifBlank { "Button" } }
-            Box(Modifier.fillMaxWidth().background(primary, RoundedCornerShape(10.dp)).padding(vertical = 11.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth().background(previewColor(n.attrs["backgroundTint"] ?: n.attrs["background"], primary), RoundedCornerShape(10.dp)).padding(vertical = 11.dp), contentAlignment = Alignment.Center) {
                 Text(label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             }
         }
@@ -266,7 +302,7 @@ private fun RenderNode(n: UiNode, depth: Int) {
         tag.endsWith("TextView") || tag == "Text" || tag == "MaterialTextView" -> {
             val size = n.attrs["textSize"]?.filter { it.isDigit() || it == '.' }?.toFloatOrNull()?.coerceIn(10f, 28f) ?: 14f
             val bold = n.attrs["textStyle"].orEmpty().contains("bold")
-            Text(text.ifBlank { "Text" }, color = ink, fontSize = size.sp, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal)
+            Text(text.ifBlank { "Text" }, color = previewColor(n.attrs["textColor"], ink), fontSize = size.sp, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal)
         }
         tag.contains("Image", true) -> {
             Box(Modifier.size(56.dp).background(Color(0xFFD0D7DE), RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) { Text("🖼", fontSize = 20.sp) }
