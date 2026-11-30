@@ -402,7 +402,7 @@ jobs:
       - name: Build and launch on Android Emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: ${'
+          api-level: @@DOLLAR@@{{ inputs.api_level }}
           target: google_apis
           arch: x86_64
           profile: pixel_2
@@ -422,7 +422,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: brawl-ssr-emulator-${'
+          name: brawl-ssr-emulator-@@DOLLAR@@{{ github.run_number }}
           path: |
             emulator-activity.txt
             emulator-logcat.txt
@@ -430,7 +430,7 @@ jobs:
             app/build/outputs/apk/debug/*.apk
           if-no-files-found: warn
           retention-days: 7
-        """.trimIndent()
+        """.trimIndent().replace("@@DOLLAR@@", "$")
         commitFile(fullName, path, branch, "Add Brawl SSR cloud Android emulator smoke test", workflow, null)
         true
     }
