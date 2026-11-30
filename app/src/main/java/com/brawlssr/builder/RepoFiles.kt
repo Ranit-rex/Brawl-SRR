@@ -50,6 +50,8 @@ internal fun FilesPane(client: GitHubClient, repo: String, branch: String, onMes
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
+    var fileFilter by remember(repo, branch, path) { mutableStateOf("") }
+    var sortMode by remember { mutableStateOf("Name") }
     var editor by remember { mutableStateOf<EditorState?>(null) }
     var commitMessage by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
@@ -94,6 +96,28 @@ internal fun FilesPane(client: GitHubClient, repo: String, branch: String, onMes
             }, shape = RoundedCornerShape(10.dp)) { Text("＋ New file", color = Accent, fontSize = 11.sp) }
             OutlinedButton(onClick = { reload++ }, shape = RoundedCornerShape(10.dp)) { Text("Reload", color = Color.White, fontSize = 11.sp) }
         }
+        OutlinedTextField(
+            value = fileFilter,
+            onValueChange = { fileFilter = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("Search this folder") },
+            placeholder = { Text("Filter files and folders by name") },
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = Color.White, unfocusedTextColor = Color.White,
+                focusedBorderColor = Accent, unfocusedBorderColor = Line,
+                focusedLabelColor = Accent, unfocusedLabelColor = Muted
+            )
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("Name", "Type", "Size").forEach { mode ->
+                TextButton(onClick = { sortMode = mode }) {
+                    Text(if (sortMode == mode) "✓ $mode" else mode, color = if (sortMode == mode) Accent else Muted, fontSize = 10.sp)
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            Text("${entries.count { fileFilter.isBlank() || it.name.contains(fileFilter, ignoreCase = true) }} items", color = Muted, fontSize = 10.sp)
+        }
         if (loading) Text("Loading…", color = Muted, fontSize = 12.sp)
         error?.let { Text(it, color = Danger, fontSize = 12.sp) }
         if (path.isNotEmpty()) {
@@ -114,7 +138,17 @@ internal fun FilesPane(client: GitHubClient, repo: String, branch: String, onMes
                 }
             }
         }
-        entries.sortedByDescending { PinStore.has(context, PinStore.FILE, PinStore.fileKey(repo, branch, it.path, it.isDir)) }.forEach { e ->
+        val visibleEntries = entries
+            .filter { fileFilter.isBlank() || it.name.contains(fileFilter.trim(), ignoreCase = true) }
+            .sortedWith(
+                when (sortMode) {
+                    "Type" -> compareBy<GhEntry> { !it.isDir }.thenBy { if (it.isDir) "" else it.name.substringAfterLast('.', "").lowercase() }.thenBy { it.name.lowercase() }
+                    "Size" -> compareBy<GhEntry> { !it.isDir }.thenByDescending { it.size }.thenBy { it.name.lowercase() }
+                    else -> compareBy<GhEntry> { !it.isDir }.thenBy { it.name.lowercase() }
+                }
+            )
+            .sortedByDescending { PinStore.has(context, PinStore.FILE, PinStore.fileKey(repo, branch, it.path, it.isDir)) }
+        visibleEntries.forEach { e ->
             RowCard(onClick = { if (e.isDir) path = e.path else openFile(e.path, e.name) }) {
                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -127,6 +161,7 @@ internal fun FilesPane(client: GitHubClient, repo: String, branch: String, onMes
             }
         }
         if (!loading && entries.isEmpty() && error == null) Text("Empty folder", color = Muted, fontSize = 12.sp)
+        else if (!loading && visibleEntries.isEmpty() && error == null) Text("No files match \"$fileFilter\".", color = Muted, fontSize = 12.sp)
     }
 
     editor?.let { state ->
