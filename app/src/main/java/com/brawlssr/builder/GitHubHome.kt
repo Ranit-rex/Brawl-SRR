@@ -369,7 +369,7 @@ private fun RepoScreen(
         ) { Text(if (importing) "Importing…" else "⬇  Import to this phone (build on device)", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
 
         Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(12.dp)).border(1.dp, Line, RoundedCornerShape(12.dp)).horizontalScroll(rememberScrollState()).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf("Files", "AI", "Actions", "Commits", "Issues", "PRs").forEach { tab ->
+            listOf("Files", "AI", "Actions", "Git", "Commits", "Issues", "PRs").forEach { tab ->
                 val on = session.repoTab == tab
                 Surface(Modifier.clickable { session.repoTab = tab }, color = if (on) Accent else Color.Transparent, shape = RoundedCornerShape(9.dp)) {
                     Text(tab, Modifier.padding(horizontal = 16.dp, vertical = 10.dp), color = if (on) Ink else Muted, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
@@ -381,11 +381,138 @@ private fun RepoScreen(
             "Files" -> FilesPane(client, repo.fullName, session.branch, onMessage)
             "AI" -> AiAssistantPane(client, repo.fullName, session.branch)
             "Actions" -> ActionsPane(client, repo.fullName, session.branch, repo.defaultBranch, onInstall, onMessage)
+            "Git" -> GitManagerPane(client, repo.fullName, session.branch, session.branches, onBranchChanged = { newBranch -> session.branch = newBranch; onMessage("Switched to $newBranch") }, onMessage = onMessage, onBranchesChanged = { session.branches = it })
             "Issues" -> IssuesPane(client, repo.fullName, repo.defaultBranch, session.branch, pulls = false, onMessage = onMessage)
             "PRs" -> IssuesPane(client, repo.fullName, repo.defaultBranch, session.branch, pulls = true, onMessage = onMessage)
             else -> CommitsPane(client, repo.fullName, session.branch)
         }
         Spacer(Modifier.width(1.dp))
+    }
+}
+
+@Composable
+private fun GitManagerPane(
+    client: GitHubClient,
+    repo: String,
+    currentBranch: String,
+    knownBranches: List<String>,
+    onBranchChanged: (String) -> Unit,
+    onMessage: (String) -> Unit,
+    onBranchesChanged: (List<String>) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var branches by remember(repo, knownBranches) { mutableStateOf(knownBranches) }
+    var newBranch by remember { mutableStateOf("") }
+    var mergeSource by remember { mutableStateOf("") }
+    var mergeTarget by remember(currentBranch) { mutableStateOf(currentBranch) }
+    var mergeMessage by remember { mutableStateOf("Merge") }
+    var busy by remember { mutableStateOf(false) }
+    var confirmMerge by remember { mutableStateOf(false) }
+
+    fun refreshBranches() {
+        scope.launch {
+            busy = true
+            try {
+                branches = client.listBranches(repo)
+                onBranchesChanged(branches)
+            } catch (e: Exception) { onMessage(e.message ?: "Could not refresh branches.") }
+            finally { busy = false }
+        }
+    }
+
+    LaunchedEffect(repo) { refreshBranches() }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        RowCard {
+            Text("BRANCH MANAGER", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+            Text("Current branch: $currentBranch", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Text("Switch branches from this list or create a new branch from the currently selected branch.", color = Muted, fontSize = 11.sp)
+            GhField("New branch name", newBranch, { newBranch = it })
+            Button(
+                enabled = !busy && newBranch.isNotBlank(),
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        try {
+                            val createdName = newBranch.trim()
+                            client.createBranch(repo, createdName, currentBranch)
+                            branches = client.listBranches(repo)
+                            onBranchesChanged(branches)
+                            onBranchChanged(createdName)
+                            onMessage("Created branch $createdName")
+                            newBranch = ""
+                        } catch (e: Exception) { onMessage(e.message ?: "Could not create branch.") }
+                        finally { busy = false }
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink)
+            ) { Text(if (busy) "Working…" else "Create branch") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("${branches.size} branches", color = Muted, fontSize = 10.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = { refreshBranches() }, enabled = !busy) { Text("Refresh", color = Accent) }
+            }
+            branches.forEach { name ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, color = if (name == currentBranch) Accent else Color.White, fontSize = 11.sp)
+                    TextButton(onClick = { onBranchChanged(name) }, enabled = name != currentBranch) {
+                        Text(if (name == currentBranch) "Current" else "Switch", color = if (name == currentBranch) Muted else Accent, fontSize = 10.sp)
+                    }
+                }
+            }
+        }
+        RowCard {
+            Text("MERGE BRANCH", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+            Text("Merge source branch into target branch. GitHub rejects conflicting merges without applying them.", color = Muted, fontSize = 11.sp)
+            Text("SOURCE (merge from)", color = Muted, fontSize = 10.sp)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                branches.filter { it != mergeTarget }.forEach { name ->
+                    OutlinedButton(onClick = { mergeSource = name }, enabled = !busy) {
+                        Text(name, color = if (mergeSource == name) Accent else Color.White, fontSize = 10.sp)
+                    }
+                }
+            }
+            Text("TARGET (merge into)", color = Muted, fontSize = 10.sp)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                branches.filter { it != mergeSource }.forEach { name ->
+                    OutlinedButton(onClick = { mergeTarget = name }, enabled = !busy) {
+                        Text(name, color = if (mergeTarget == name) Accent else Color.White, fontSize = 10.sp)
+                    }
+                }
+            }
+            GhField("Merge commit message", mergeMessage, { mergeMessage = it })
+            Button(
+                enabled = !busy && mergeSource.isNotBlank() && mergeTarget.isNotBlank() && mergeSource != mergeTarget,
+                onClick = { confirmMerge = true },
+                colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink)
+            ) { Text("Review merge") }
+        }
+    }
+
+    if (confirmMerge) {
+        AlertDialog(
+            onDismissRequest = { confirmMerge = false },
+            title = { Text("Confirm branch merge") },
+            text = { Text("Merge '$mergeSource' into '$mergeTarget'? This creates a commit on the target branch.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmMerge = false
+                    scope.launch {
+                        busy = true
+                        try {
+                            val sha = client.mergeBranch(repo, mergeTarget, mergeSource, mergeMessage.ifBlank { "Merge $mergeSource into $mergeTarget" })
+                            branches = client.listBranches(repo)
+                            onBranchesChanged(branches)
+                            onBranchChanged(mergeTarget)
+                            onMessage("Merge completed · ${sha.take(7)}")
+                        } catch (e: Exception) {
+                            val detail = e.message.orEmpty()
+                            onMessage(if (detail.contains("409")) "Merge conflict: resolve conflicts on GitHub, then retry. No merge was applied." else detail.ifBlank { "Merge failed." })
+                        } finally { busy = false }
+                    }
+                }) { Text("Merge") }
+            },
+            dismissButton = { TextButton(onClick = { confirmMerge = false }) { Text("Cancel") } }
+        )
     }
 }
 
