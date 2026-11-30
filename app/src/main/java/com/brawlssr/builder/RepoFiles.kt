@@ -53,21 +53,41 @@ internal fun FilesPane(client: GitHubClient, repo: String, branch: String, onMes
     var fileFilter by remember(repo, branch, path) { mutableStateOf("") }
     var sortMode by remember { mutableStateOf("Name") }
     var editor by remember { mutableStateOf<EditorState?>(null) }
+    var openEditors by remember(repo, branch) { mutableStateOf<List<EditorState>>(emptyList()) }
     var commitMessage by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var previewOf by remember { mutableStateOf<Pair<String, String>?>(null) }
     val context = LocalContext.current
 
+    fun editorKey(state: EditorState): String = if (state.sha == null) state.pathInput else state.path
+
+    fun activateEditor(state: EditorState) {
+        val key = editorKey(state)
+        openEditors = openEditors.filterNot { editorKey(it) == key } + state
+        editor = state
+    }
+
+    fun closeEditor(state: EditorState) {
+        val key = editorKey(state)
+        openEditors = openEditors.filterNot { editorKey(it) == key }
+        if (editor === state) editor = openEditors.lastOrNull()
+    }
+
     fun openFile(filePath: String, name: String) {
+        val alreadyOpen = openEditors.firstOrNull { it.sha != null && it.path == filePath }
+        if (alreadyOpen != null) {
+            editor = alreadyOpen
+            return
+        }
         scope.launch {
             try {
                 val file = client.readFile(repo, filePath, branch)
                 commitMessage = "Update $name via Brawl SSR"
-                editor = EditorState(
+                activateEditor(EditorState(
                     path = file.path, sha = file.sha,
                     binaryNote = if (file.text == null) "This file is binary or larger than 1 MB, so it cannot be edited here." else null,
                     initial = file.text.orEmpty()
-                )
+                ))
             } catch (ex: Exception) { onMessage(ex.message ?: "Could not open the file.") }
         }
     }
@@ -92,9 +112,27 @@ internal fun FilesPane(client: GitHubClient, repo: String, branch: String, onMes
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = {
                 commitMessage = "Add file via Brawl SSR"
-                editor = EditorState(path = if (path.isBlank()) "" else "$path/", sha = null, binaryNote = null, initial = "")
+                activateEditor(EditorState(path = if (path.isBlank()) "" else "$path/", sha = null, binaryNote = null, initial = ""))
             }, shape = RoundedCornerShape(10.dp)) { Text("＋ New file", color = Accent, fontSize = 11.sp) }
             OutlinedButton(onClick = { reload++ }, shape = RoundedCornerShape(10.dp)) { Text("Reload", color = Color.White, fontSize = 11.sp) }
+        }
+        if (openEditors.isNotEmpty()) {
+            Text("OPEN FILES", color = Accent, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                openEditors.forEach { tab ->
+                    val selected = editor === tab
+                    RowCard(onClick = { editor = tab }) {
+                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                (if (selected) "● " else "") + editorKey(tab).substringAfterLast('/').ifBlank { "New file" },
+                                color = if (selected) Accent else Color.White,
+                                fontSize = 10.sp
+                            )
+                            TextButton(onClick = { closeEditor(tab) }) { Text("×", color = Muted, fontSize = 12.sp) }
+                        }
+                    }
+                }
+            }
         }
         OutlinedTextField(
             value = fileFilter,
@@ -222,7 +260,7 @@ internal fun FilesPane(client: GitHubClient, repo: String, branch: String, onMes
                             try {
                                 client.commitFile(repo, target, branch, commitMessage.ifBlank { "Update $target" }, state.text, state.sha)
                                 onMessage("Committed $target to $branch")
-                                editor = null
+                                closeEditor(state)
                                 reload++
                             } catch (ex: Exception) { onMessage(ex.message ?: "Commit failed.") } finally { saving = false }
                         }
@@ -240,7 +278,7 @@ internal fun FilesPane(client: GitHubClient, repo: String, branch: String, onMes
                             try {
                                 client.deleteFile(repo, state.path, branch, "Delete ${state.path.substringAfterLast('/')} via Brawl SSR", state.sha!!)
                                 onMessage("Deleted ${state.path}")
-                                editor = null
+                                closeEditor(state)
                                 reload++
                             } catch (ex: Exception) { onMessage(ex.message ?: "Delete failed.") } finally { saving = false }
                         }
