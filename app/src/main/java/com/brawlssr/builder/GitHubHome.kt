@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -50,6 +52,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import java.util.concurrent.TimeUnit
+import org.json.JSONObject
+import org.json.JSONArray
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Request
+import okhttp3.OkHttpClient
+import okhttp3.MediaType.Companion.toMediaType
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.runtime.mutableStateListOf
 
 /** State of the GitHub tab, hoisted so it survives switching between the GitHub and Device tabs. */
 @Stable
@@ -356,7 +369,7 @@ private fun RepoScreen(
         ) { Text(if (importing) "Importing…" else "⬇  Import to this phone (build on device)", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
 
         Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(12.dp)).border(1.dp, Line, RoundedCornerShape(12.dp)).horizontalScroll(rememberScrollState()).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf("Files", "Actions", "Commits", "Issues", "PRs").forEach { tab ->
+            listOf("Files", "AI", "Actions", "Git", "Commits", "Issues", "PRs").forEach { tab ->
                 val on = session.repoTab == tab
                 Surface(Modifier.clickable { session.repoTab = tab }, color = if (on) Accent else Color.Transparent, shape = RoundedCornerShape(9.dp)) {
                     Text(tab, Modifier.padding(horizontal = 16.dp, vertical = 10.dp), color = if (on) Ink else Muted, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
@@ -366,12 +379,329 @@ private fun RepoScreen(
 
         when (session.repoTab) {
             "Files" -> FilesPane(client, repo.fullName, session.branch, onMessage)
-            "Actions" -> ActionsPane(client, repo.fullName, session.branch, onInstall, onMessage)
+            "AI" -> AiAssistantPane(client, repo.fullName, session.branch)
+            "Actions" -> ActionsPane(client, repo.fullName, session.branch, repo.defaultBranch, onInstall, onMessage)
+            "Git" -> GitManagerPane(client, repo.fullName, session.branch, repo.defaultBranch, session.branches, onBranchChanged = { newBranch -> session.branch = newBranch; onMessage("Switched to $newBranch") }, onMessage = onMessage, onBranchesChanged = { session.branches = it })
             "Issues" -> IssuesPane(client, repo.fullName, repo.defaultBranch, session.branch, pulls = false, onMessage = onMessage)
             "PRs" -> IssuesPane(client, repo.fullName, repo.defaultBranch, session.branch, pulls = true, onMessage = onMessage)
             else -> CommitsPane(client, repo.fullName, session.branch)
         }
         Spacer(Modifier.width(1.dp))
+    }
+}
+
+@Composable
+private fun GitManagerPane(
+    client: GitHubClient,
+    repo: String,
+    currentBranch: String,
+    defaultBranch: String,
+    knownBranches: List<String>,
+    onBranchChanged: (String) -> Unit,
+    onMessage: (String) -> Unit,
+    onBranchesChanged: (List<String>) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var branches by remember(repo, knownBranches) { mutableStateOf(knownBranches) }
+    var newBranch by remember { mutableStateOf("") }
+    var mergeSource by remember { mutableStateOf("") }
+    var mergeTarget by remember(currentBranch) { mutableStateOf(currentBranch) }
+    var mergeMessage by remember { mutableStateOf("Merge") }
+    var busy by remember { mutableStateOf(false) }
+    var confirmMerge by remember { mutableStateOf(false) }
+    var confirmDeleteBranch by remember { mutableStateOf<String?>(null) }
+
+    fun refreshBranches() {
+        scope.launch {
+            busy = true
+            try {
+                branches = client.listBranches(repo)
+                onBranchesChanged(branches)
+            } catch (e: Exception) { onMessage(e.message ?: "Could not refresh branches.") }
+            finally { busy = false }
+        }
+    }
+
+    LaunchedEffect(repo) { refreshBranches() }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        RowCard {
+            Text("BRANCH MANAGER", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+            Text("Current branch: $currentBranch", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Text("Switch branches from this list or create a new branch from the currently selected branch.", color = Muted, fontSize = 11.sp)
+            GhField("New branch name", newBranch, { newBranch = it })
+            Button(
+                enabled = !busy && newBranch.isNotBlank(),
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        try {
+                            val createdName = newBranch.trim()
+                            client.createBranch(repo, createdName, currentBranch)
+                            branches = client.listBranches(repo)
+                            onBranchesChanged(branches)
+                            onBranchChanged(createdName)
+                            onMessage("Created branch $createdName")
+                            newBranch = ""
+                        } catch (e: Exception) { onMessage(e.message ?: "Could not create branch.") }
+                        finally { busy = false }
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink)
+            ) { Text(if (busy) "Working…" else "Create branch") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("${branches.size} branches", color = Muted, fontSize = 10.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = { refreshBranches() }, enabled = !busy) { Text("Refresh", color = Accent) }
+            }
+            branches.forEach { name ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, color = if (name == currentBranch) Accent else Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { onBranchChanged(name) }, enabled = !busy && name != currentBranch) {
+                        Text(if (name == currentBranch) "Current" else "Switch", color = if (name == currentBranch) Muted else Accent, fontSize = 10.sp)
+                    }
+                    TextButton(
+                        onClick = { confirmDeleteBranch = name },
+                        enabled = !busy && name != currentBranch && name != defaultBranch
+                    ) { Text("Delete", color = if (name == currentBranch || name == defaultBranch) Muted else Danger, fontSize = 10.sp) }
+                }
+            }
+            Text("Default branch '$defaultBranch' and current branch '$currentBranch' are protected from deletion.", color = Muted, fontSize = 10.sp)
+        }
+        BranchCompareCard(client, repo, branches, busy)
+        BranchSyncCard(client, repo, currentBranch, defaultBranch, busy, onBranchChanged, onMessage)
+        RowCard {
+            Text("MERGE BRANCH", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+            Text("Merge source branch into target branch. GitHub rejects conflicting merges without applying them.", color = Muted, fontSize = 11.sp)
+            Text("SOURCE (merge from)", color = Muted, fontSize = 10.sp)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                branches.filter { it != mergeTarget }.forEach { name ->
+                    OutlinedButton(onClick = { mergeSource = name }, enabled = !busy) {
+                        Text(name, color = if (mergeSource == name) Accent else Color.White, fontSize = 10.sp)
+                    }
+                }
+            }
+            Text("TARGET (merge into)", color = Muted, fontSize = 10.sp)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                branches.filter { it != mergeSource }.forEach { name ->
+                    OutlinedButton(onClick = { mergeTarget = name }, enabled = !busy) {
+                        Text(name, color = if (mergeTarget == name) Accent else Color.White, fontSize = 10.sp)
+                    }
+                }
+            }
+            GhField("Merge commit message", mergeMessage, { mergeMessage = it })
+            Button(
+                enabled = !busy && mergeSource.isNotBlank() && mergeTarget.isNotBlank() && mergeSource != mergeTarget,
+                onClick = { confirmMerge = true },
+                colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink)
+            ) { Text("Review merge") }
+        }
+    }
+
+    confirmDeleteBranch?.let { branchToDelete ->
+        AlertDialog(
+            onDismissRequest = { if (!busy) confirmDeleteBranch = null },
+            title = { Text("Delete branch?") },
+            text = { Text("Permanently delete '$branchToDelete' from $repo? This removes the remote branch reference. The default and currently selected branches cannot be deleted here.") },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = {
+                    confirmDeleteBranch = null
+                    scope.launch {
+                        busy = true
+                        try {
+                            client.deleteBranch(repo, branchToDelete)
+                            branches = client.listBranches(repo)
+                            onBranchesChanged(branches)
+                            onMessage("Deleted branch $branchToDelete")
+                        } catch (e: Exception) {
+                            onMessage(e.message ?: "Could not delete branch.")
+                        } finally { busy = false }
+                    }
+                }) { Text("Delete branch", color = Danger) }
+            },
+            dismissButton = { TextButton(enabled = !busy, onClick = { confirmDeleteBranch = null }) { Text("Cancel") } }
+        )
+    }
+
+    if (confirmMerge) {
+        AlertDialog(
+            onDismissRequest = { confirmMerge = false },
+            title = { Text("Confirm branch merge") },
+            text = { Text("Merge '$mergeSource' into '$mergeTarget'? This creates a commit on the target branch.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmMerge = false
+                    scope.launch {
+                        busy = true
+                        try {
+                            val sha = client.mergeBranch(repo, mergeTarget, mergeSource, mergeMessage.ifBlank { "Merge $mergeSource into $mergeTarget" })
+                            branches = client.listBranches(repo)
+                            onBranchesChanged(branches)
+                            onBranchChanged(mergeTarget)
+                            onMessage("Merge completed · ${sha.take(7)}")
+                        } catch (e: Exception) {
+                            val detail = e.message.orEmpty()
+                            onMessage(if (detail.contains("409")) "Merge conflict: resolve conflicts on GitHub, then retry. No merge was applied." else detail.ifBlank { "Merge failed." })
+                        } finally { busy = false }
+                    }
+                }) { Text("Merge") }
+            },
+            dismissButton = { TextButton(onClick = { confirmMerge = false }) { Text("Cancel") } }
+        )
+    }
+}
+
+
+@Composable
+private fun BranchSyncCard(
+    client: GitHubClient,
+    repo: String,
+    currentBranch: String,
+    defaultBranch: String,
+    busy: Boolean,
+    onBranchChanged: (String) -> Unit,
+    onMessage: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var loading by remember(repo, currentBranch) { mutableStateOf(false) }
+    var comparison by remember(repo, currentBranch) { mutableStateOf<GhBranchCompare?>(null) }
+    var error by remember(repo, currentBranch) { mutableStateOf<String?>(null) }
+    var confirmUpdate by remember { mutableStateOf(false) }
+
+    fun checkSync() {
+        scope.launch {
+            loading = true
+            error = null
+            comparison = null
+            try {
+                comparison = client.compareBranches(repo, currentBranch, defaultBranch)
+            } catch (e: Exception) {
+                error = e.message ?: "Could not check branch sync."
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    LaunchedEffect(repo, currentBranch, defaultBranch) {
+        if (currentBranch.isNotBlank() && defaultBranch.isNotBlank() && currentBranch != defaultBranch) checkSync()
+        else comparison = null
+    }
+
+    RowCard {
+        Text("SYNC WITH DEFAULT BRANCH", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+        Text("Check whether '$currentBranch' is behind '$defaultBranch'. Updating merges the default branch into your current branch; it does not overwrite local files.", color = Muted, fontSize = 11.sp)
+        if (currentBranch == defaultBranch) {
+            Text("You are already on the default branch.", color = Color.White, fontSize = 12.sp)
+        } else {
+            error?.let { Text(it, color = Danger, fontSize = 11.sp) }
+            comparison?.let { status ->
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Behind: ${status.behindBy}", color = if (status.behindBy > 0) Warn else Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Ahead: ${status.aheadBy}", color = Color.White, fontSize = 12.sp)
+                    Text("Commits: ${status.totalCommits}", color = Muted, fontSize = 12.sp)
+                }
+                Text(
+                    when {
+                        status.behindBy > 0 -> "An update is available from '$defaultBranch'."
+                        status.aheadBy > 0 -> "Your branch has commits not present on '$defaultBranch'."
+                        else -> "Branches are up to date."
+                    },
+                    color = Muted, fontSize = 11.sp
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { checkSync() }, enabled = !loading && !busy && currentBranch != defaultBranch) {
+                Text(if (loading) "Checking…" else "Check sync", color = Accent)
+            }
+            Button(
+                onClick = { confirmUpdate = true },
+                enabled = !loading && !busy && (comparison?.behindBy ?: 0) > 0,
+                colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink)
+            ) { Text("Update current branch") }
+        }
+    }
+
+    if (confirmUpdate) {
+        AlertDialog(
+            onDismissRequest = { if (!busy) confirmUpdate = false },
+            title = { Text("Update current branch?") },
+            text = { Text("Merge '$defaultBranch' into '$currentBranch'? GitHub will reject the update if there are merge conflicts. No local working copy is changed.") },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = {
+                    confirmUpdate = false
+                    scope.launch {
+                        try {
+                            val sha = client.mergeBranch(repo, currentBranch, defaultBranch, "Merge $defaultBranch into $currentBranch")
+                            onMessage("Branch updated · ${sha.take(7)}")
+                            checkSync()
+                        } catch (e: Exception) {
+                            val detail = e.message.orEmpty()
+                            onMessage(if (detail.contains("409")) "Update blocked by merge conflicts. Resolve them on GitHub, then retry." else detail.ifBlank { "Branch update failed." })
+                        }
+                    }
+                }) { Text("Update branch") }
+            },
+            dismissButton = { TextButton(onClick = { confirmUpdate = false }) { Text("Cancel") } }
+        )
+    }
+}
+
+@Composable
+private fun BranchCompareCard(client: GitHubClient, repo: String, branches: List<String>, busy: Boolean) {
+    val scope = rememberCoroutineScope()
+    var base by remember(repo, branches) { mutableStateOf(branches.firstOrNull().orEmpty()) }
+    var head by remember(repo, branches) { mutableStateOf(branches.getOrNull(1).orEmpty()) }
+    var loading by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<GhBranchCompare?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    RowCard {
+        Text("COMPARE BRANCHES", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+        Text("Preview commits and changed files between two branches. This is read-only; it does not merge or modify either branch.", color = Muted, fontSize = 11.sp)
+        Text("BASE (target)", color = Muted, fontSize = 10.sp)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            branches.filter { it != head }.forEach { name ->
+                OutlinedButton(onClick = { base = name; result = null }, enabled = !loading && !busy) {
+                    Text(name, color = if (base == name) Accent else Color.White, fontSize = 10.sp)
+                }
+            }
+        }
+        Text("HEAD (source)", color = Muted, fontSize = 10.sp)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            branches.filter { it != base }.forEach { name ->
+                OutlinedButton(onClick = { head = name; result = null }, enabled = !loading && !busy) {
+                    Text(name, color = if (head == name) Accent else Color.White, fontSize = 10.sp)
+                }
+            }
+        }
+        Button(
+            enabled = !loading && !busy && base.isNotBlank() && head.isNotBlank() && base != head,
+            onClick = {
+                scope.launch {
+                    loading = true
+                    error = null
+                    result = null
+                    try { result = client.compareBranches(repo, base, head) }
+                    catch (e: Exception) { error = e.message ?: "Could not compare branches." }
+                    finally { loading = false }
+                }
+            },
+            colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink)
+        ) { Text(if (loading) "Comparing…" else "Compare branches") }
+        error?.let { Text(it, color = Danger, fontSize = 11.sp) }
+        result?.let { comparison ->
+            Text("${comparison.status.uppercase()} · ${comparison.aheadBy} ahead · ${comparison.behindBy} behind", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Text("${comparison.totalCommits} commits · ${comparison.files.size} changed files", color = Muted, fontSize = 11.sp)
+            comparison.files.forEach { file ->
+                Column(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(file.path, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text("${file.status} · +${file.additions} / -${file.deletions}", color = if (file.deletions > 0) Warn else Accent, fontSize = 10.sp)
+                    if (file.patch.isNotBlank()) Text(file.patch.take(900), color = Muted, fontSize = 9.sp, lineHeight = 13.sp, maxLines = 12)
+                }
+            }
+            if (comparison.files.isEmpty()) Text("No changed files returned for this comparison.", color = Muted, fontSize = 11.sp)
+        }
     }
 }
 
@@ -403,5 +733,252 @@ internal fun PinToggle(pinned: Boolean, onToggle: () -> Unit) {
         if (pinned) "★" else "☆",
         Modifier.clickable(onClick = onToggle).padding(horizontal = 6.dp, vertical = 2.dp),
         color = if (pinned) Accent else Muted, fontSize = 18.sp
+    )
+}
+
+
+// AI coding assistant: uses a user-supplied OpenAI-compatible endpoint and never writes to GitHub.
+private data class AiMessage(val role: String, val text: String)
+
+private class BrawlAiClient {
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .callTimeout(150, TimeUnit.SECONDS)
+        .build()
+
+    fun ask(baseUrl: String, key: String, model: String, messages: List<AiMessage>): String {
+        val base = baseUrl.trim().trimEnd('/')
+        require(base.startsWith("https://")) { "Use a secure HTTPS API URL." }
+        require(key.isNotBlank()) { "Add your API key in AI settings." }
+        require(model.isNotBlank()) { "Enter a model name." }
+        val endpoint = if (base.endsWith("/v1")) "$base/chat/completions" else "$base/v1/chat/completions"
+        val body = JSONObject().put("model", model).put("temperature", 0.2).put(
+            "messages", JSONArray().apply {
+                messages.forEach { put(JSONObject().put("role", it.role).put("content", it.text)) }
+            }
+        )
+        val request = Request.Builder().url(endpoint)
+            .header("Authorization", "Bearer ${key.trim()}")
+            .header("Content-Type", "application/json")
+            .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        return http.newCall(request).execute().use { response ->
+            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val detail = runCatching { JSONObject(raw).optJSONObject("error")?.optString("message") }.getOrNull()
+                error(detail?.takeIf { it.isNotBlank() } ?: "AI provider returned HTTP ${response.code}. Check URL, model and key.")
+            }
+            val choices = JSONObject(raw).optJSONArray("choices") ?: error("Invalid AI provider response.")
+            choices.optJSONObject(0)?.optJSONObject("message")?.optString("content")
+                ?.takeIf { it.isNotBlank() } ?: error("AI provider returned an empty response.")
+        }
+    }
+}
+
+@Composable
+private fun AiAssistantPane(github: GitHubClient, repo: String, branch: String) {
+    val context = LocalContext.current
+    val secure = remember { SecureStore(context) }
+    val scope = rememberCoroutineScope()
+    val chat = remember(repo, branch) { mutableStateListOf<AiMessage>() }
+    val client = remember { BrawlAiClient() }
+    var prompt by remember { mutableStateOf("") }
+    var sourceContext by remember { mutableStateOf("") }
+    var key by remember { mutableStateOf(secure.get("ai_api_key").orEmpty()) }
+    var baseUrl by remember { mutableStateOf(secure.get("ai_base_url") ?: "https://api.openai.com/v1") }
+    var model by remember { mutableStateOf(secure.get("ai_model") ?: "gpt-4o-mini") }
+    var settings by remember { mutableStateOf(key.isBlank()) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        RowCard {
+            Text("BRAWL AI · CODING ASSISTANT", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.3.sp)
+            Text("Generate code, explain project structure and troubleshoot build errors. Suggestions appear here first; AI never edits or commits repository files automatically.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { settings = !settings }) { Text(if (settings) "Hide settings" else "AI settings", color = Accent, fontSize = 11.sp) }
+                TextButton(onClick = { chat.clear(); error = null }) { Text("Clear chat", color = Muted, fontSize = 11.sp) }
+            }
+        }
+        if (settings) {
+            RowCard {
+                Text("PROVIDER SETTINGS", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                Text("Connect an OpenAI-compatible chat-completions API. The key is encrypted with Android Keystore and stays on this phone.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
+                GhField("HTTPS API base URL", baseUrl, { baseUrl = it })
+                GhField("Model name", model, { model = it })
+                GhField("API key", key, { key = it }, secret = true)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        enabled = baseUrl.startsWith("https://") && model.isNotBlank() && key.isNotBlank(),
+                        onClick = {
+                            secure.put("ai_base_url", baseUrl.trim().trimEnd('/'))
+                            secure.put("ai_model", model.trim())
+                            secure.put("ai_api_key", key.trim())
+                            settings = false
+                            error = null
+                        }
+                    ) { Text("Save securely", color = Accent, fontSize = 11.sp) }
+                    TextButton(onClick = {
+                        secure.remove("ai_api_key"); secure.remove("ai_base_url"); secure.remove("ai_model")
+                        key = ""; baseUrl = "https://api.openai.com/v1"; model = "gpt-4o-mini"; settings = true
+                    }) { Text("Remove key", color = Danger, fontSize = 11.sp) }
+                }
+            }
+        }
+        RowCard {
+            Text("PROJECT CONTEXT", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text("$repo · $branch", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Text("Paste the relevant source file or build log below. Only text you provide is sent to your AI provider.", color = Muted, fontSize = 10.sp)
+            OutlinedTextField(
+                value = sourceContext, onValueChange = { sourceContext = it },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 85.dp, max = 170.dp),
+                placeholder = { Text("Paste code or error log (optional)", color = Muted, fontSize = 11.sp) },
+                textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 11.sp),
+                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Accent, unfocusedBorderColor = Line, cursorColor = Accent)
+            )
+        }
+        if (chat.isEmpty()) {
+            RowCard {
+                Text("QUICK PROMPTS", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                listOf("Explain this Android project's architecture", "Create a Jetpack Compose login screen", "Help me fix this Gradle build error").forEach { sample ->
+                    OutlinedButton(onClick = { prompt = sample }, modifier = Modifier.fillMaxWidth()) {
+                        Text(sample, color = Color.White, fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+        chat.forEach { item ->
+            RowCard {
+                Text(if (item.role == "user") "YOU" else "BRAWL AI", color = if (item.role == "user") Muted else Accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                Text(item.text, color = Color(0xFFD7DDE5), fontSize = 12.sp, lineHeight = 18.sp)
+            }
+        }
+        chat.lastOrNull { it.role == "assistant" }?.text?.let { answer ->
+            AiCodeApplyCard(github, repo, branch, answer)
+        }
+        error?.let { Text(it, color = Danger, fontSize = 11.sp) }
+        RowCard {
+            OutlinedTextField(
+                value = prompt, onValueChange = { prompt = it },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 75.dp, max = 140.dp),
+                placeholder = { Text("What do you want to build or fix?", color = Muted, fontSize = 12.sp) },
+                textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 12.sp),
+                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Accent, unfocusedBorderColor = Line, cursorColor = Accent)
+            )
+            Button(
+                enabled = !busy && prompt.isNotBlank() && key.isNotBlank(),
+                onClick = {
+                    val question = prompt.trim()
+                    prompt = ""
+                    error = null
+                    chat.add(AiMessage("user", question))
+                    val requestMessages = buildList {
+                        add(AiMessage("system", "You are Brawl SSR's Android development assistant. Help with Android, Kotlin, Java, Jetpack Compose, Gradle and Git. Repository: $repo; branch: $branch. Be precise, explain file paths, and provide complete usable code when asked. Never claim to have inspected files unless their contents were included. You cannot directly edit this repository. For file changes, output one or more File: relative/path sections, each followed by a fenced block containing that file's complete contents. Include every changed file and no partial snippets. Warn about destructive changes and secrets."))
+                        if (sourceContext.isNotBlank()) add(AiMessage("user", "Source/error context:\n${sourceContext.take(24000)}"))
+                        addAll(chat.takeLast(12))
+                    }
+                    scope.launch {
+                        busy = true
+                        try {
+                            val answer = withContext(Dispatchers.IO) { client.ask(baseUrl, key, model, requestMessages) }
+                            chat.add(AiMessage("assistant", answer))
+                        } catch (e: Exception) { error = e.message ?: "AI request failed." }
+                        finally { busy = false }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink)
+            ) { Text(if (busy) "Thinking…" else "Ask Brawl AI", fontWeight = FontWeight.Bold) }
+            if (key.isBlank()) Text("Add an AI provider key in AI settings to start.", color = Warn, fontSize = 10.sp)
+        }
+    }
+}
+
+
+private data class AiFileDraft(val path: String, val code: String)
+
+@Composable
+private fun AiCodeApplyCard(github: GitHubClient, repo: String, branch: String, answer: String) {
+    val scope = rememberCoroutineScope()
+    val drafts = remember(answer) {
+        val pattern = Regex("(?s)(?:^|\\n)\\s*File:\\s*([^\\n]+)\\s*\\n\\s*\\x60{3}[^\\n]*\\n(.*?)\\x60{3}")
+        pattern.findAll(answer).mapNotNull { match ->
+            val path = match.groupValues[1].trim()
+            val code = match.groupValues[2].trimEnd()
+            if (path.isBlank() || code.isBlank()) null else AiFileDraft(path, code)
+        }.toList()
+    }
+    val files = remember(answer) { androidx.compose.runtime.mutableStateListOf<AiFileDraft>().apply { addAll(drafts) } }
+    var busy by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf(false) }
+    var status by remember(answer) { mutableStateOf<String?>(null) }
+    if (files.isEmpty()) return
+    val pathsValid = files.all { file ->
+        file.path.isNotBlank() && !file.path.startsWith("/") &&
+            !file.path.contains("\\\\") && file.path.split("/").none { it.isBlank() || it == "." || it == ".." }
+    }
+    val noDuplicates = files.map { it.path }.distinct().size == files.size
+    val totalBytes = files.sumOf { it.code.toByteArray(Charsets.UTF_8).size }
+    RowCard {
+        Text("AI MULTI-FILE REVIEW", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Text("${files.size} file(s) detected. Review every path and complete file before applying. All accepted changes are committed together in one Git commit.", color = Muted, fontSize = 11.sp)
+        files.forEachIndexed { index, file ->
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("FILE ${index + 1} OF ${files.size}", color = Accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                GhField("Repository file path", file.path, { value ->
+                    files[index] = files[index].copy(path = value)
+                    status = null
+                })
+                OutlinedTextField(
+                    value = file.code,
+                    onValueChange = { value -> files[index] = files[index].copy(code = value); status = null },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 150.dp, max = 360.dp),
+                    textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 11.sp),
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Accent, unfocusedBorderColor = Line)
+                )
+            }
+        }
+        Text("Target: $repo · $branch", color = Muted, fontSize = 10.sp)
+        if (!pathsValid) Text("Fix invalid paths: absolute paths, empty segments, '.' and '..' are not allowed.", color = Danger, fontSize = 10.sp)
+        if (!noDuplicates) Text("Each file path must be unique.", color = Danger, fontSize = 10.sp)
+        if (totalBytes > 500_000) Text("Combined source is too large (maximum 500 KB).", color = Danger, fontSize = 10.sp)
+        status?.let { Text(it, color = if (it.startsWith("Applied")) Accent else Danger, fontSize = 11.sp) }
+        Button(
+            enabled = !busy && pathsValid && noDuplicates && files.all { it.code.isNotBlank() } && totalBytes <= 500_000,
+            onClick = { confirm = true },
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink)
+        ) { Text("Review & Apply ${files.size} file(s)", fontWeight = FontWeight.Bold) }
+    }
+    if (confirm) AlertDialog(
+        onDismissRequest = { if (!busy) confirm = false },
+        title = { Text("Commit all file changes?") },
+        text = { Text("This creates or updates ${files.size} file(s) on $branch in $repo in one Git commit. The branch will only be advanced after all file contents and the commit are prepared.") },
+        confirmButton = {
+            TextButton(enabled = !busy, onClick = {
+                confirm = false
+                busy = true
+                val snapshot = files.map { it.path.trim() to it.code }
+                scope.launch {
+                    try {
+                        for ((path, _) in snapshot) {
+                            val existing = try { github.readFile(repo, path, branch) }
+                            catch (e: Exception) {
+                                if (e.message.orEmpty().contains("Not found (404)")) null else throw e
+                            }
+                            if (existing != null && existing.text == null) error("$path is binary or too large to replace safely.")
+                        }
+                        val sha = github.commitFiles(repo, branch, "Apply Brawl AI multi-file changes", snapshot)
+                        status = "Applied successfully. One commit created: " + sha.take(7)
+                    } catch (e: Exception) {
+                        status = e.message ?: "Could not apply files."
+                    } finally {
+                        busy = false
+                    }
+                }
+            }) { Text("Apply all files") }
+        },
+        dismissButton = { TextButton(onClick = { confirm = false }, enabled = !busy) { Text("Cancel") } }
     )
 }

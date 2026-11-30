@@ -87,16 +87,20 @@ private suspend fun artifactForPreview(context: android.content.Context, client:
     }
 
 @Composable
-internal fun ActionsPane(client: GitHubClient, repo: String, branch: String, onInstall: (Uri) -> Unit, onMessage: (String) -> Unit) {
+internal fun ActionsPane(client: GitHubClient, repo: String, branch: String, defaultBranch: String, onInstall: (Uri) -> Unit, onMessage: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     var workflows by remember { mutableStateOf<List<GhWorkflow>>(emptyList()) }
     var runs by remember { mutableStateOf<List<GhRun>>(emptyList()) }
+    var runFilter by remember { mutableStateOf("All") }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var openRun by remember { mutableStateOf<Long?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     var dispatching by remember { mutableStateOf<Long?>(null) }
     var latestBusy by remember { mutableStateOf<Long?>(null) }
+    var cloudInstalling by remember { mutableStateOf(false) }
+    var autoBuildBusy by remember { mutableStateOf(false) }
+    var deviceTestBusy by remember { mutableStateOf(false) }
     var previewQueue by remember { mutableStateOf<List<File>>(emptyList()) }
     val context = LocalContext.current
 
@@ -141,7 +145,7 @@ internal fun ActionsPane(client: GitHubClient, repo: String, branch: String, onI
         error = null
         try {
             workflows = client.listWorkflows(repo)
-            runs = client.listRuns(repo, null, 20)
+            runs = client.listRuns(repo, null, 50)
         } catch (e: Exception) { error = e.message } finally { loading = false }
     }
 
@@ -150,12 +154,172 @@ internal fun ActionsPane(client: GitHubClient, repo: String, branch: String, onI
         while (isActive) {
             delay(8_000)
             if (runs.any { it.active }) {
-                try { runs = client.listRuns(repo, null, 20) } catch (_: Exception) { }
+                try { runs = client.listRuns(repo, null, 50) } catch (_: Exception) { }
             }
         }
     }
 
+    val cloudWorkflow = workflows.firstOrNull { it.path.endsWith("brawl-ssr-cloud-build.yml") }
+    val autoBuildWorkflow = workflows.firstOrNull { it.path.endsWith("brawl-ssr-auto-build.yml") }
+    val deviceTestWorkflow = workflows.firstOrNull { it.path.endsWith("brawl-ssr-device-test.yml") }
+    val exactCommitSelected = branch.matches(Regex("[0-9a-fA-F]{40}"))
+
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        RowCard {
+            Text("CLOUD BUILDS", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+            Text("Build this repository on GitHub Actions and download the APK/AAB here. One-time setup adds a workflow to the default branch ($defaultBranch).", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
+            if (cloudWorkflow == null) {
+                OutlinedButton(
+                    enabled = !cloudInstalling && !loading,
+                    onClick = {
+                        scope.launch {
+                            cloudInstalling = true
+                            try {
+                                val created = client.installCloudBuildWorkflow(repo, defaultBranch)
+                                onMessage(if (created) "Cloud Build workflow installed on $defaultBranch. Refreshing workflows…" else "Cloud Build workflow already exists.")
+                                delay(1_000)
+                                reload++
+                            } catch (e: Exception) {
+                                onMessage(e.message ?: "Could not install Cloud Build workflow.")
+                            } finally { cloudInstalling = false }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp)
+                ) { Text(if (cloudInstalling) "Installing…" else "＋ Set up Cloud Builds", color = Accent, fontWeight = FontWeight.SemiBold) }
+            } else {
+                Text("Workflow ready · ${cloudWorkflow.path}", color = Accent, fontSize = 10.sp)
+                if (exactCommitSelected) {
+                    Text("Select a branch (not an exact commit) to start a cloud build.", color = Warn, fontSize = 11.sp)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("debug-apk" to "Debug APK", "release-apk" to "Release APK", "release-aab" to "Release AAB").forEach { (target, label) ->
+                        OutlinedButton(
+                            enabled = dispatching == null && !exactCommitSelected,
+                            onClick = {
+                                scope.launch {
+                                    dispatching = cloudWorkflow.id
+                                    try {
+                                        client.dispatchWorkflow(repo, cloudWorkflow.id, branch, mapOf("build_target" to target))
+                                        onMessage("$label cloud build started on $branch.")
+                                        delay(2_000)
+                                        reload++
+                                    } catch (e: Exception) {
+                                        onMessage(e.message ?: "Could not start cloud build.")
+                                    } finally { dispatching = null }
+                                }
+                            },
+                            shape = RoundedCornerShape(9.dp),
+                            modifier = Modifier.weight(1f)
+                        ) { Text(if (dispatching == cloudWorkflow.id) "Starting…" else label, color = Accent, fontSize = 10.sp, maxLines = 1) }
+                    }
+                }
+            }
+        }
+
+        RowCard {
+            Text("CLOUD DEVICE TESTING", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+            Text(
+                "Run this Android app on a real Android Emulator hosted by GitHub Actions. The smoke test builds, installs and launches the app, then saves a screenshot and device logs as downloadable evidence. This is an emulator install/launch test, not a full manual UI or physical-device test.",
+                color = Muted, fontSize = 11.sp, lineHeight = 16.sp
+            )
+            if (deviceTestWorkflow == null) {
+                OutlinedButton(
+                    enabled = !deviceTestBusy && !loading,
+                    onClick = {
+                        scope.launch {
+                            deviceTestBusy = true
+                            try {
+                                val created = client.installDeviceTestWorkflow(repo, defaultBranch)
+                                onMessage(if (created) "Cloud Device Test workflow installed on $defaultBranch." else "Cloud Device Test workflow already exists.")
+                                delay(1_000)
+                                reload++
+                            } catch (e: Exception) {
+                                onMessage(e.message ?: "Could not install Device Test workflow.")
+                            } finally { deviceTestBusy = false }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp)
+                ) { Text(if (deviceTestBusy) "Setting up…" else "＋ Set up Cloud Emulator Testing", color = Accent, fontWeight = FontWeight.SemiBold) }
+            } else {
+                Text("Emulator workflow ready · API 35 / 33 / 30", color = Accent, fontSize = 10.sp)
+                if (exactCommitSelected) {
+                    Text("Select a branch before starting an emulator test.", color = Warn, fontSize = 11.sp)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("35", "33", "30").forEach { apiLevel ->
+                        OutlinedButton(
+                            enabled = !deviceTestBusy && !exactCommitSelected && deviceTestWorkflow.state == "active",
+                            onClick = {
+                                scope.launch {
+                                    deviceTestBusy = true
+                                    try {
+                                        client.dispatchWorkflow(repo, deviceTestWorkflow.id, branch, mapOf("api_level" to apiLevel))
+                                        onMessage("Android Emulator smoke test started · API $apiLevel · $branch")
+                                        delay(2_000)
+                                        reload++
+                                    } catch (e: Exception) {
+                                        onMessage(e.message ?: "Could not start emulator test.")
+                                    } finally { deviceTestBusy = false }
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(9.dp)
+                        ) { Text(if (deviceTestBusy) "Starting…" else "Android $apiLevel", color = Accent, fontSize = 10.sp) }
+                    }
+                }
+            }
+        }
+
+        RowCard {
+            Text("AUTOMATIC PUSH BUILDS", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+            Text(
+                "Automatically build a Debug APK when code or Android project files are pushed to a branch containing this workflow. Documentation-only changes are ignored. This is a separate workflow and does not change your existing Cloud Build workflow.",
+                color = Muted, fontSize = 11.sp, lineHeight = 16.sp
+            )
+            if (autoBuildWorkflow == null) {
+                OutlinedButton(
+                    enabled = !autoBuildBusy && !loading,
+                    onClick = {
+                        scope.launch {
+                            autoBuildBusy = true
+                            try {
+                                val created = client.installAutoBuildWorkflow(repo, defaultBranch)
+                                onMessage(if (created) "Automatic push builds enabled. Refreshing workflows…" else "Automatic build workflow already exists.")
+                                delay(1_000)
+                                reload++
+                            } catch (e: Exception) {
+                                onMessage(e.message ?: "Could not enable automatic builds.")
+                            } finally { autoBuildBusy = false }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp)
+                ) { Text(if (autoBuildBusy) "Enabling…" else "＋ Enable Automatic Builds", color = Accent, fontWeight = FontWeight.SemiBold) }
+            } else {
+                Text("Automatic builds enabled · ${autoBuildWorkflow.path}", color = Accent, fontSize = 10.sp)
+                OutlinedButton(
+                    enabled = !autoBuildBusy,
+                    onClick = {
+                        scope.launch {
+                            autoBuildBusy = true
+                            try {
+                                client.disableAutoBuildWorkflow(repo, defaultBranch)
+                                onMessage("Automatic push builds disabled. Refreshing workflows…")
+                                delay(1_000)
+                                reload++
+                            } catch (e: Exception) {
+                                onMessage(e.message ?: "Could not disable automatic builds.")
+                            } finally { autoBuildBusy = false }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp)
+                ) { Text(if (autoBuildBusy) "Disabling…" else "Disable Automatic Builds", color = Danger, fontWeight = FontWeight.SemiBold) }
+            }
+        }
+
         Text("WORKFLOWS", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
         if (loading && workflows.isEmpty()) Text("Loading…", color = Muted, fontSize = 12.sp)
         error?.let { Text(it, color = Danger, fontSize = 12.sp) }
@@ -205,10 +369,35 @@ internal fun ActionsPane(client: GitHubClient, repo: String, branch: String, onI
         }
 
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Text("RECENT RUNS", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp, modifier = Modifier.weight(1f))
+            Text("BUILD HISTORY · LAST 50", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp, modifier = Modifier.weight(1f))
             TextButton(onClick = { reload++ }) { Text("Refresh", color = Muted, fontSize = 11.sp) }
         }
-        runs.forEach { run ->
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("All", "Running", "Failed", "Success").forEach { filter ->
+                val selected = runFilter == filter
+                OutlinedButton(
+                    onClick = { runFilter = filter },
+                    shape = RoundedCornerShape(18.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (selected) Accent.copy(alpha = 0.16f) else Color.Transparent,
+                        contentColor = if (selected) Accent else Muted
+                    )
+                ) { Text(filter, fontSize = 10.sp, maxLines = 1) }
+            }
+        }
+        val visibleRuns = runs.filter { run ->
+            when (runFilter) {
+                "Running" -> run.active
+                "Failed" -> run.conclusion == "failure" || run.conclusion == "timed_out" || run.conclusion == "startup_failure"
+                "Success" -> run.conclusion == "success"
+                else -> true
+            }
+        }
+        if (visibleRuns.isEmpty()) {
+            Text(if (runs.isEmpty()) "No build runs found." else "No runs match '$runFilter'.", color = Muted, fontSize = 11.sp)
+        }
+        visibleRuns.forEach { run ->
             val color = statusColor(run.status, run.conclusion)
             RowCard {
                 Column(Modifier.fillMaxWidth().clickable { openRun = if (openRun == run.id) null else run.id }, verticalArrangement = Arrangement.spacedBy(4.dp)) {

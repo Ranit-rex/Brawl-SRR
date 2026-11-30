@@ -137,6 +137,33 @@ class SigningManager(private val context: Context) {
         }
     }
 
+    /** Re-checks a saved key and returns certificate metadata without exposing passwords. */
+    suspend fun verifyProfile(profile: SigningProfile): String = withContext(Dispatchers.IO) {
+        val secrets = passwords(profile) ?: error("Saved password is unavailable. Re-import this keystore.")
+        val file = keystoreFile(profile)
+        if (!file.isFile) error("Keystore file is missing.")
+        val toolchain = ToolchainManager(context)
+        if (!toolchain.isInstalled()) error("Install the build tools first; keytool is required.")
+        val (code, output) = toolchain.runJava(
+            listOf(
+                "-m", "java.base/sun.security.tools.keytool.Main",
+                "-list", "-v", "-keystore", file.absolutePath,
+                "-storepass:env", PASS_ENV, "-alias", profile.alias
+            ),
+            mapOf(PASS_ENV to secrets.first),
+            timeoutMinutes = 2
+        )
+        if (code != 0) error("Keystore verification failed: ${output.takeLast(350).trim()}")
+        val useful = output.lineSequence().map { it.trim() }
+            .filter { it.startsWith("Owner:", true) || it.startsWith("Issuer:", true) ||
+                it.startsWith("Valid from:", true) || it.startsWith("SHA256:", true) ||
+                it.startsWith("SHA-256:", true) || it.startsWith("Entry type:", true) ||
+                it.startsWith("Certificate fingerprints:", true) }
+            .take(8).toList()
+        "Keystore verified successfully.\nProfile: ${profile.name}\nAlias: ${profile.alias}\n" +
+            (useful.joinToString("\n").ifBlank { "Alias exists and keytool validation passed." })
+    }
+
     suspend fun exportKeystore(profile: SigningProfile): DownloadedApk = withContext(Dispatchers.IO) {
         val file = keystoreFile(profile)
         if (!file.isFile) error("Keystore file is missing.")

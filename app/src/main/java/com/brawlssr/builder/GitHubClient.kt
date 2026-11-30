@@ -43,6 +43,8 @@ data class GhIssue(
 )
 data class GhComment(val author: String, val body: String, val createdAt: String)
 data class GhArtifact(val id: Long, val name: String, val sizeBytes: Long, val expired: Boolean)
+data class GhChangedFile(val path: String, val status: String, val additions: Int, val deletions: Int, val patch: String)
+data class GhBranchCompare(val status: String, val aheadBy: Int, val behindBy: Int, val totalCommits: Int, val files: List<GhChangedFile>)
 
 /** GitHub REST client behind the in-app GitHub browser (repos, files, commits, Actions). */
 class GitHubClient(private val token: String) {
@@ -117,6 +119,145 @@ class GitHubClient(private val token: String) {
         List(array.length()) { array.getJSONObject(it).optString("name") }
     }
 
+    /** Creates a branch from an existing branch or commit SHA. */
+    suspend fun createBranch(fullName: String, newBranch: String, sourceRef: String): String = withContext(Dispatchers.IO) {
+        require(newBranch.matches(Regex("[A-Za-z0-9._/-]{1,200}")) && !newBranch.startsWith("/") &&
+            !newBranch.endsWith("/") && !newBranch.contains("..") && !newBranch.contains("//")) {
+            "Enter a valid branch name."
+        }
+        val sourceSha = latestSha(fullName, sourceRef)
+        val result = JSONObject(call("POST", api("/repos/$fullName/git/refs"),
+            JSONObject().put("ref", "refs/heads/$newBranch").put("sha", sourceSha)))
+        result.optJSONObject("object")?.optString("sha").orEmpty().ifBlank { sourceSha }
+    }
+
+    /** Deletes a non-default branch ref. Callers must confirm the destructive action first. */
+    suspend fun deleteBranch(fullName: String, branchName: String) = withContext(Dispatchers.IO) {
+        require(branchName.isNotBlank() && !branchName.startsWith("/") && !branchName.contains("..") && !branchName.contains("//")) {
+            "Invalid branch name."
+        }
+        call("DELETE", api("/repos/$fullName/git/refs/heads/${encPath(branchName)}"))
+        Unit
+    }
+
+    /** Merges [headBranch] into [baseBranch]. GitHub rejects conflicts without changing either branch. */
+    suspend fun mergeBranch(fullName: String, baseBranch: String, headBranch: String, message: String): String =
+        withContext(Dispatchers.IO) {
+            require(baseBranch.isNotBlank() && headBranch.isNotBlank() && baseBranch != headBranch) {
+                "Choose two different branches."
+            }
+            val result = JSONObject(call("POST", api("/repos/$fullName/merges"),
+                JSONObject().put("base", baseBranch).put("head", headBranch).put("commit_message", message)))
+            result.optString("sha").ifBlank { error("GitHub did not return the merge commit SHA.") }
+        }
+
+    /** Compares two branches without changing either branch. */
+    suspend fun compareBranches(fullName: String, baseBranch: String, headBranch: String): GhBranchCompare =
+        withContext(Dispatchers.IO) {
+            require(baseBranch.isNotBlank() && headBranch.isNotBlank() && baseBranch != headBranch) {
+                "Choose two different branches to compare."
+            }
+            val result = JSONObject(get(api("/repos/$fullName/compare/${enc(baseBranch)}...${enc(headBranch)}")))
+            val files = result.optJSONArray("files") ?: JSONArray()
+            GhBranchCompare(
+                status = result.optString("status"),
+                aheadBy = result.optInt("ahead_by"),
+                behindBy = result.optInt("behind_by"),
+                totalCommits = result.optInt("total_commits"),
+                files = List(files.length()) { index ->
+                    val file = files.getJSONObject(index)
+                    GhChangedFile(file.optString("filename"), file.optString("status"), file.optInt("additions"), file.optInt("deletions"), file.optString("patch"))
+                }
+            )
+        }
+
+    /** Pushes added/modified text files from a local workspace to a remote branch in one commit. */
+    suspend fun syncLocalProject(fullName: String, branch: String, root: File, message: String): String = withContext(Dispatchers.IO) {
+        require(root.isDirectory) { "Choose a valid local project folder." }
+        val headSha = latestSha(fullName, branch)
+        val tree = JSONObject(get(api("/repos/$fullName/git/trees/$headSha?recursive=1"))).optJSONArray("tree") ?: JSONArray()
+        val remote = mutableMapOf<String, String>()
+        for (i in 0 until tree.length()) {
+            val item = tree.getJSONObject(i)
+            if (item.optString("type") == "blob") remote[item.optString("path")] = item.optString("sha")
+        }
+        val ignored = setOf(".git", ".gradle", "build", ".idea", ".kotlin")
+        val pending = ArrayDeque<File>()
+        pending.add(root)
+        val changes = mutableListOf<Pair<String, String>>()
+        var skipped = 0
+        while (pending.isNotEmpty()) {
+            val dir = pending.removeFirst()
+            val children = dir.listFiles() ?: continue
+            for (file in children) {
+                if (file.isDirectory) {
+                    if (file.name !in ignored) pending.add(file)
+                    continue
+                }
+                val relative = file.relativeTo(root).invariantSeparatorsPath
+                if (relative.isBlank() || relative.startsWith(".git/") || file.length() > 1_000_000L) { skipped++; continue }
+                val bytes = file.readBytes()
+                if (bytes.any { it == 0.toByte() }) { skipped++; continue }
+                val content = bytes.toString(Charsets.UTF_8)
+                if (!content.toByteArray(Charsets.UTF_8).contentEquals(bytes)) { skipped++; continue }
+                val header = "blob ${bytes.size}\u0000".toByteArray(Charsets.UTF_8)
+                val digest = java.security.MessageDigest.getInstance("SHA-1")
+                digest.update(header)
+                val localSha = digest.digest(bytes).joinToString("") { "%02x".format(it) }
+                if (remote[relative] != localSha) changes += relative to content
+            }
+        }
+        if (changes.isEmpty()) return@withContext "No added or modified text files to push. Skipped $skipped binary/large files."
+        require(changes.size <= 100) { "Found ${changes.size} changed files. Limit a sync to 100 files at a time." }
+        val sha = commitFiles(fullName, branch, message.ifBlank { "Sync local project from Brawl SSR" }, changes)
+        "Pushed ${changes.size} file(s) to $fullName ($branch) · ${sha.take(7)}. Skipped $skipped binary/large files. Deleted files are not pushed."
+    }
+
+    /** Safely pulls remote text files that do not exist locally; conflicting local files are preserved. */
+    suspend fun pullMissingFiles(fullName: String, branch: String, root: File): String = withContext(Dispatchers.IO) {
+        require(root.isDirectory) { "Choose a valid local project folder." }
+        val headSha = latestSha(fullName, branch)
+        val tree = JSONObject(get(api("/repos/$fullName/git/trees/$headSha?recursive=1"))).optJSONArray("tree")
+            ?: error("GitHub did not return a repository tree.")
+        require(tree.length() <= 5000) { "Repository is too large for a safe pull (over 5,000 entries)." }
+        var created = 0
+        var identical = 0
+        var conflicts = 0
+        var skipped = 0
+        for (i in 0 until tree.length()) {
+            val item = tree.getJSONObject(i)
+            if (item.optString("type") != "blob") continue
+            val path = item.optString("path")
+            if (path.isBlank() || path.startsWith("/") || path.contains(92.toChar()) ||
+                path.split("/").any { it.isBlank() || it == "." || it == ".." } ||
+                path.split("/").any { it in setOf(".git", ".gradle", "build", ".idea", ".kotlin") } ||
+                item.optLong("size") > 1_000_000L) { skipped++; continue }
+            val target = File(root, path)
+            if (!target.canonicalPath.startsWith(root.canonicalPath + File.separator)) { skipped++; continue }
+            if (target.exists()) {
+                if (target.isFile && target.length() <= 1_000_000L) {
+                    val bytes = target.readBytes()
+                    val header = "blob ${bytes.size}\u0000".toByteArray(Charsets.UTF_8)
+                    val digest = java.security.MessageDigest.getInstance("SHA-1")
+                    digest.update(header)
+                    val localSha = digest.digest(bytes).joinToString("") { "%02x".format(it) }
+                    if (localSha == item.optString("sha")) identical++ else conflicts++
+                } else conflicts++
+                continue
+            }
+            val blob = JSONObject(get(api("/repos/$fullName/git/blobs/${item.optString("sha")}")))
+            if (blob.optString("encoding") != "base64") { skipped++; continue }
+            val bytes = Base64.decode(blob.optString("content"), Base64.DEFAULT)
+            if (bytes.any { it == 0.toByte() }) { skipped++; continue }
+            val content = String(bytes, Charsets.UTF_8)
+            if (!content.toByteArray(Charsets.UTF_8).contentEquals(bytes)) { skipped++; continue }
+            target.parentFile?.mkdirs()
+            target.writeBytes(bytes)
+            created++
+        }
+        "Pulled $created new file(s) from $fullName@$branch. $identical already matched, $conflicts local conflict(s) preserved, $skipped binary/large/unsafe file(s) skipped. Existing files are never overwritten."
+    }
+
     suspend fun latestSha(fullName: String, branch: String): String = withContext(Dispatchers.IO) {
         val array = JSONArray(get(api("/repos/$fullName/commits?sha=${enc(branch)}&per_page=1")))
         if (array.length() == 0) error("No commits found on $fullName@$branch.")
@@ -174,6 +315,50 @@ class GitHubClient(private val token: String) {
             Unit
         }
 
+    /** Commits multiple text files together using Git Database APIs and advances the branch once. */
+    suspend fun commitFiles(fullName: String, branch: String, message: String, files: List<Pair<String, String>>) = withContext(Dispatchers.IO) {
+        require(files.isNotEmpty()) { "No files to commit." }
+        require(branch.isNotBlank() && !branch.startsWith("/") && !branch.contains("..") && !branch.contains("//")) {
+            "Invalid target branch."
+        }
+        require(files.map { it.first }.distinct().size == files.size) { "Duplicate file paths are not allowed." }
+        files.forEach { (path, _) ->
+            require(path.isNotBlank() && !path.startsWith("/") && !path.contains(92.toChar()) &&
+                path.split("/").all { it.isNotBlank() && it != "." && it != ".." }) {
+                "Unsafe repository file path: $path"
+            }
+        }
+        val refPath = "/repos/$fullName/git/ref/heads/${encPath(branch)}"
+        val ref = JSONObject(get(api(refPath)))
+        val parentSha = ref.getJSONObject("object").optString("sha")
+        if (parentSha.isBlank()) error("Could not resolve branch head.")
+        val parent = JSONObject(get(api("/repos/$fullName/git/commits/$parentSha")))
+        val baseTree = parent.getJSONObject("tree").optString("sha")
+        val entries = JSONArray()
+        for ((path, content) in files) {
+            val blob = JSONObject(call("POST", api("/repos/$fullName/git/blobs"),
+                JSONObject().put("content", Base64.encodeToString(content.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)).put("encoding", "base64")))
+            entries.put(JSONObject().put("path", path).put("mode", "100644").put("type", "blob").put("sha", blob.optString("sha")))
+        }
+        val tree = JSONObject(call("POST", api("/repos/$fullName/git/trees"),
+            JSONObject().put("base_tree", baseTree).put("tree", entries)))
+        val treeSha = tree.optString("sha")
+        if (treeSha.isBlank()) error("GitHub did not create the commit tree.")
+        val commit = JSONObject(call("POST", api("/repos/$fullName/git/commits"),
+            JSONObject().put("message", message).put("tree", treeSha).put("parents", JSONArray().put(parentSha))))
+        val commitSha = commit.optString("sha")
+        if (commitSha.isBlank()) error("GitHub did not create the commit.")
+        // Optimistic concurrency guard: do not overwrite a branch that moved while blobs/tree
+        // were being prepared. The non-forced ref update below is an additional fast-forward guard.
+        val latestRef = JSONObject(get(api(refPath)))
+        val latestHead = latestRef.optJSONObject("object")?.optString("sha").orEmpty()
+        if (latestHead != parentSha) {
+            error("Branch '$branch' changed during this operation. No commit was applied; reload the files and retry.")
+        }
+        call("PATCH", api(refPath), JSONObject().put("sha", commitSha).put("force", false))
+        commitSha
+    }
+
     suspend fun deleteFile(fullName: String, path: String, branch: String, message: String, sha: String) =
         withContext(Dispatchers.IO) {
             call("DELETE", api("/repos/$fullName/contents/${encPath(path)}"), JSONObject().put("message", message).put("sha", sha).put("branch", branch))
@@ -190,9 +375,16 @@ class GitHubClient(private val token: String) {
         }
     }
 
-    suspend fun dispatchWorkflow(fullName: String, workflowId: Long, ref: String) = withContext(Dispatchers.IO) {
+    suspend fun dispatchWorkflow(
+        fullName: String,
+        workflowId: Long,
+        ref: String,
+        inputs: Map<String, String> = emptyMap()
+    ) = withContext(Dispatchers.IO) {
+        val payload = JSONObject().put("ref", ref)
+        if (inputs.isNotEmpty()) payload.put("inputs", JSONObject(inputs))
         try {
-            call("POST", api("/repos/$fullName/actions/workflows/$workflowId/dispatches"), JSONObject().put("ref", ref))
+            call("POST", api("/repos/$fullName/actions/workflows/$workflowId/dispatches"), payload)
         } catch (e: IllegalStateException) {
             val message = e.message.orEmpty()
             if (message.contains("workflow_dispatch", ignoreCase = true)) {
@@ -203,7 +395,261 @@ class GitHubClient(private val token: String) {
         Unit
     }
 
-    suspend fun listRuns(fullName: String, branch: String?, limit: Int = 20): List<GhRun> = withContext(Dispatchers.IO) {
+    /** Installs a separate push-triggered debug workflow; never overwrites an existing file. */
+    suspend fun installAutoBuildWorkflow(fullName: String, branch: String): Boolean = withContext(Dispatchers.IO) {
+        val path = ".github/workflows/brawl-ssr-auto-build.yml"
+        try {
+            readFile(fullName, path, branch)
+            return@withContext false
+        } catch (e: Exception) {
+            if (!e.message.orEmpty().contains("Not found (404)")) throw e
+        }
+        val workflow = """
+# Managed by Brawl SSR. Safe to remove from the Actions tab to disable automatic builds.
+name: Brawl SSR Auto Build
+
+on:
+  push:
+    branches:
+      - '**'
+    paths:
+      - 'gradlew'
+      - 'gradle/**'
+      - 'settings.gradle'
+      - 'settings.gradle.kts'
+      - 'build.gradle'
+      - 'build.gradle.kts'
+      - 'gradle.properties'
+      - '**/*.gradle'
+      - '**/*.gradle.kts'
+      - '**/*.kt'
+      - '**/*.java'
+      - '**/AndroidManifest.xml'
+      - '**/src/**/res/**'
+
+permissions:
+  contents: read
+
+jobs:
+  android-debug:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK packages
+        run: |
+          SDK_ROOT="${'$'}{ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="${'$'}(find "${'$'}SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+          test -x "${'$'}SDKMANAGER"
+          yes | "${'$'}SDKMANAGER" --licenses >/dev/null
+          "${'$'}SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build debug APK
+        run: |
+          test -f gradlew || { echo "::error::Gradle wrapper (gradlew) not found in repository root."; exit 1; }
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: brawl-ssr-auto-debug-${'$'}{{ github.run_number }}
+          path: '**/build/outputs/apk/**/*.apk'
+          if-no-files-found: error
+          retention-days: 7
+        """.trimIndent()
+        commitFile(fullName, path, branch, "Enable Brawl SSR automatic push builds", workflow, null)
+        true
+    }
+
+    /** Removes only the auto-build workflow created by Brawl SSR, never a user-owned file. */
+    suspend fun disableAutoBuildWorkflow(fullName: String, branch: String): Boolean = withContext(Dispatchers.IO) {
+        val path = ".github/workflows/brawl-ssr-auto-build.yml"
+        val existing = try {
+            readFile(fullName, path, branch)
+        } catch (e: Exception) {
+            if (e.message.orEmpty().contains("Not found (404)")) return@withContext false
+            throw e
+        }
+        if (existing.text?.contains("# Managed by Brawl SSR.") != true) {
+            error("This workflow was not created by Brawl SSR, so it was left untouched.")
+        }
+        deleteFile(fullName, path, branch, "Disable Brawl SSR automatic push builds", existing.sha)
+        true
+    }
+    /** Installs a cloud Android Emulator smoke-test workflow without overwriting user files. */
+    suspend fun installDeviceTestWorkflow(fullName: String, branch: String): Boolean = withContext(Dispatchers.IO) {
+        val path = ".github/workflows/brawl-ssr-device-test.yml"
+        try {
+            readFile(fullName, path, branch)
+            return@withContext false
+        } catch (e: Exception) {
+            if (!e.message.orEmpty().contains("Not found (404)")) throw e
+        }
+        val dollar = 36.toChar().toString()
+        val workflow = listOf(
+            "# Managed by Brawl SSR. Runs an Android Emulator install/launch smoke test.",
+            "name: Brawl SSR Device Test",
+            "",
+            "on:",
+            "  workflow_dispatch:",
+            "    inputs:",
+            "      api_level:",
+            "        description: Android version for the cloud emulator",
+            "        required: true",
+            "        type: choice",
+            "        options:",
+            "          - '35'",
+            "          - '33'",
+            "          - '30'",
+            "",
+            "permissions:",
+            "  contents: read",
+            "",
+            "jobs:",
+            "  emulator-smoke-test:",
+            "    runs-on: ubuntu-latest",
+            "    timeout-minutes: 45",
+            "    steps:",
+            "      - name: Checkout",
+            "        uses: actions/checkout@v4",
+            "",
+            "      - name: Set up Java 17",
+            "        uses: actions/setup-java@v4",
+            "        with:",
+            "          distribution: temurin",
+            "          java-version: '17'",
+            "",
+            "      - name: Set up Gradle",
+            "        uses: gradle/actions/setup-gradle@v4",
+            "",
+            "      - name: Build and launch on Android Emulator",
+            "        uses: reactivecircus/android-emulator-runner@v2",
+            "        with:",
+            "          api-level: " + dollar + "{{ inputs.api_level }}",
+            "          target: google_apis",
+            "          arch: x86_64",
+            "          profile: pixel_2",
+            "          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim",
+            "          disable-animations: true",
+            "          script: |",
+            "            chmod +x gradlew",
+            "            ./gradlew --no-daemon assembleDebug installDebug",
+            "            adb shell monkey -p com.brawlssr.builder 1",
+            "            sleep 8",
+            "            adb shell dumpsys activity activities > emulator-activity.txt",
+            "            adb logcat -d -t 5000 > emulator-logcat.txt",
+            "            adb exec-out screencap -p > emulator-screenshot.png",
+            "            grep -q 'com.brawlssr.builder' emulator-activity.txt",
+            "",
+            "      - name: Upload emulator evidence",
+            "        if: always()",
+            "        uses: actions/upload-artifact@v4",
+            "        with:",
+            "          name: brawl-ssr-emulator-" + dollar + "{{ github.run_number }}",
+            "          path: |",
+            "            emulator-activity.txt",
+            "            emulator-logcat.txt",
+            "            emulator-screenshot.png",
+            "            app/build/outputs/apk/debug/*.apk",
+            "          if-no-files-found: warn",
+            "          retention-days: 7"
+        ).joinToString("\n")
+        commitFile(fullName, path, branch, "Add Brawl SSR cloud Android emulator smoke test", workflow, null)
+        true
+    }
+    /** Installs the Brawl SSR cloud builder on the selected branch without overwriting an existing workflow. */
+    suspend fun installCloudBuildWorkflow(fullName: String, branch: String): Boolean = withContext(Dispatchers.IO) {
+        val path = ".github/workflows/brawl-ssr-cloud-build.yml"
+        try {
+            readFile(fullName, path, branch)
+            return@withContext false
+        } catch (e: Exception) {
+            if (!e.message.orEmpty().contains("Not found (404)")) throw e
+        }
+        val workflow = """
+name: Brawl SSR Cloud Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_target:
+        description: Build output
+        required: true
+        type: choice
+        options:
+          - debug-apk
+          - release-apk
+          - release-aab
+
+permissions:
+  contents: read
+
+jobs:
+  android-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK packages
+        run: |
+          SDK_ROOT="${'$'}{ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="${'$'}(find "${'$'}SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+          test -x "${'$'}SDKMANAGER"
+          yes | "${'$'}SDKMANAGER" --licenses >/dev/null
+          "${'$'}SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build selected target
+        env:
+          BUILD_TARGET: ${'$'}{{ inputs.build_target }}
+        run: |
+          test -f gradlew || { echo "::error::Gradle wrapper (gradlew) not found in repository root."; exit 1; }
+          chmod +x gradlew
+          case "${'$'}BUILD_TARGET" in
+            debug-apk) TASK=assembleDebug ;;
+            release-apk) TASK=assembleRelease ;;
+            release-aab) TASK=bundleRelease ;;
+            *) echo "::error::Unknown build target"; exit 1 ;;
+          esac
+          ./gradlew --no-daemon "${'$'}TASK"
+
+      - name: Upload build outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: brawl-ssr-${'$'}{{ inputs.build_target }}
+          path: |
+            **/build/outputs/apk/**/*.apk
+            **/build/outputs/bundle/**/*.aab
+          if-no-files-found: error
+          retention-days: 7
+        """.trimIndent()
+        commitFile(fullName, path, branch, "Add Brawl SSR cloud build workflow", workflow, null)
+        true
+    }
+
+    suspend fun listRuns(fullName: String, branch: String?, limit: Int = 50): List<GhRun> = withContext(Dispatchers.IO) {
         val branchPart = if (branch.isNullOrBlank()) "" else "&branch=${enc(branch)}"
         val array = JSONObject(get(api("/repos/$fullName/actions/runs?per_page=$limit$branchPart"))).optJSONArray("workflow_runs") ?: JSONArray()
         List(array.length()) { parseRun(array.getJSONObject(it)) }

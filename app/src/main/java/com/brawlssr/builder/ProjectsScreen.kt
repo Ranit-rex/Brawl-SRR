@@ -48,6 +48,13 @@ internal fun ProjectsTab(
     var editing by remember { mutableStateOf<File?>(null) }
     var editorText by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var syncDialog by remember { mutableStateOf(false) }
+    var syncRepo by remember { mutableStateOf("") }
+    var syncBranch by remember { mutableStateOf("main") }
+    var syncMessage by remember { mutableStateOf("Sync local changes via Brawl SSR") }
+    var syncing by remember { mutableStateOf(false) }
+    var pullDialog by remember { mutableStateOf(false) }
+    var pulling by remember { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
     var iconBackground by remember { mutableStateOf(IconBackground.AUTO) }
     val imagePicker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
@@ -121,6 +128,8 @@ internal fun ProjectsTab(
             val current = dir ?: root
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(onClick = { openRoot = null; dir = null }, shape = RoundedCornerShape(10.dp)) { Text("Close", color = Color.White, fontSize = 11.sp) }
+                OutlinedButton(onClick = { syncDialog = true }, shape = RoundedCornerShape(10.dp)) { Text("Push changes", color = Accent, fontSize = 11.sp) }
+                OutlinedButton(onClick = { pullDialog = true }, shape = RoundedCornerShape(10.dp)) { Text("Pull new files", color = Accent, fontSize = 11.sp) }
                 OutlinedButton(
                     onClick = {
                         val manifest = safeFind(root, "AndroidManifest.xml") { it.path.contains("src/main") } ?: safeFind(root, "AndroidManifest.xml") { true }
@@ -155,6 +164,74 @@ internal fun ProjectsTab(
                 if (entries.isEmpty()) Text("Empty folder", color = Muted, fontSize = 12.sp)
             }
         }
+    }
+
+
+
+    if (pullDialog && openRoot != null) {
+        val pullTarget = openRoot!!
+        AlertDialog(
+            onDismissRequest = { if (!pulling) pullDialog = false },
+            containerColor = Panel,
+            title = { Text("Pull new files from GitHub", color = Color.White) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Only files missing locally are downloaded. Existing local files are never overwritten; differing files are reported as conflicts and preserved.", color = Muted, fontSize = 11.sp)
+                    OutlinedTextField(value = syncRepo, onValueChange = { syncRepo = it }, label = { Text("Repository (owner/name)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = syncBranch, onValueChange = { syncBranch = it }, label = { Text("Source branch") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !pulling && syncRepo.contains("/") && syncBranch.isNotBlank(), onClick = {
+                    scope.launch {
+                        pulling = true
+                        try {
+                            val token = SecureStore(context).get("github_token").orEmpty()
+                            if (token.isBlank()) error("Connect GitHub first from the GitHub tab.")
+                            val result = GitHubClient(token).pullMissingFiles(syncRepo.trim(), syncBranch.trim(), pullTarget)
+                            refresh()
+                            onMessage(result)
+                            pullDialog = false
+                        } catch (e: Exception) { onMessage(e.message ?: "Could not pull files.") }
+                        finally { pulling = false }
+                    }
+                }) { Text(if (pulling) "Pulling…" else "Pull new files", color = Accent) }
+            },
+            dismissButton = { TextButton(enabled = !pulling, onClick = { pullDialog = false }) { Text("Cancel", color = Muted) } }
+        )
+    }
+
+    if (syncDialog && openRoot != null) {
+        val pushTarget = openRoot!!
+        AlertDialog(
+            onDismissRequest = { if (!syncing) syncDialog = false },
+            containerColor = Panel,
+            title = { Text("Push local changes", color = Color.White) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Compare local text files with the selected GitHub branch and commit added/modified files together. Binary/large files and deletions are skipped.", color = Muted, fontSize = 11.sp)
+                    OutlinedTextField(value = syncRepo, onValueChange = { syncRepo = it }, label = { Text("Repository (owner/name)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = syncBranch, onValueChange = { syncBranch = it }, label = { Text("Target branch") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = syncMessage, onValueChange = { syncMessage = it }, label = { Text("Commit message") }, modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !syncing && syncRepo.contains("/") && syncBranch.isNotBlank(), onClick = {
+                    scope.launch {
+                        syncing = true
+                        try {
+                            val token = SecureStore(context).get("github_token").orEmpty()
+                            if (token.isBlank()) error("Connect GitHub first from the GitHub tab.")
+                            val result = GitHubClient(token).syncLocalProject(syncRepo.trim(), syncBranch.trim(), pushTarget, syncMessage)
+                            onMessage(result)
+                            syncDialog = false
+                        } catch (e: Exception) { onMessage(e.message ?: "Could not push local changes.") }
+                        finally { syncing = false }
+                    }
+                }) { Text(if (syncing) "Pushing…" else "Push changes", color = Accent) }
+            },
+            dismissButton = { TextButton(enabled = !syncing, onClick = { syncDialog = false }) { Text("Cancel", color = Muted) } }
+        )
     }
 
     editing?.let { file ->

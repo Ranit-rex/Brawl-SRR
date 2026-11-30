@@ -267,11 +267,11 @@ private fun DeviceScreen() {
             }
 
             Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(14.dp)).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf("Build", "Projects", "History", "Tools").forEach { tab ->
+                listOf("Build", "Projects", "History", "APKs", "Publish", "Health", "Tools", "Terminal").forEach { tab ->
                     val selected = selectedTab == tab
                     Surface(Modifier.weight(1f).clickable { selectedTab = tab }, color = if (selected) Accent else Color.Transparent, shape = RoundedCornerShape(11.dp)) {
                         Row(Modifier.padding(vertical = 11.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                            Icon(when (tab) { "Build" -> Icons.Default.Build; "Projects" -> Icons.Default.FolderOpen; "History" -> Icons.Default.History; else -> Icons.Default.Settings }, null, tint = if (selected) Ink else Muted, modifier = Modifier.size(16.dp))
+                            Icon(when (tab) { "Build" -> Icons.Default.Build; "Projects" -> Icons.Default.FolderOpen; "History" -> Icons.Default.History; "APKs" -> Icons.Default.Apps; "Publish" -> Icons.Default.Publish; "Terminal" -> Icons.Default.Terminal; "Health" -> Icons.Default.Analytics; else -> Icons.Default.Settings }, null, tint = if (selected) Ink else Muted, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(7.dp))
                             Text(tab, color = if (selected) Ink else Muted, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                             if (tab == "History" && history.isNotEmpty()) Text(" ${history.size}", color = if (selected) Ink else Accent, fontSize = 10.sp)
@@ -280,7 +280,11 @@ private fun DeviceScreen() {
                 }
             }
 
-            if (selectedTab == "Build") {
+            if (selectedTab == "APKs") {
+                ApkLibraryScreen(onMessage = { message = it })
+            } else if (selectedTab == "Publish") {
+                PublishManagerScreen(onMessage = { message = it })
+            } else if (selectedTab == "Build") {
                 Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Text("Build on your phone.", color = Color.White, fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.SemiBold)
                     Text("Gradle compilation runs locally on this Android device. To use GitHub Actions instead, open the GitHub tab and run a workflow.", color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
@@ -556,6 +560,10 @@ private fun DeviceScreen() {
                     },
                     onMessage = { message = it }
                 )
+            } else if (selectedTab == "Terminal") {
+                TerminalTab(workspaceProject = workspaceProject)
+            } else if (selectedTab == "Health") {
+                CrashPerformanceScreen()
             } else if (selectedTab == "Tools") {
                 ToolsTab(
                     profiles = signingProfiles,
