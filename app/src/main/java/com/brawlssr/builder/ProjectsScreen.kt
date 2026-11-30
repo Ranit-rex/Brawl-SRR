@@ -168,7 +168,8 @@ internal fun ProjectsTab(
 
 
 
-    if (pullDialog && root != null) {
+    if (pullDialog && openRoot != null) {
+        val pullTarget = openRoot!!
         AlertDialog(
             onDismissRequest = { if (!pulling) pullDialog = false },
             containerColor = Panel,
@@ -187,7 +188,7 @@ internal fun ProjectsTab(
                         try {
                             val token = SecureStore(context).get("github_token").orEmpty()
                             if (token.isBlank()) error("Connect GitHub first from the GitHub tab.")
-                            val result = GitHubClient(token).pullMissingFiles(syncRepo.trim(), syncBranch.trim(), root)
+                            val result = GitHubClient(token).pullMissingFiles(syncRepo.trim(), syncBranch.trim(), pullTarget)
                             refresh()
                             onMessage(result)
                             pullDialog = false
@@ -200,7 +201,8 @@ internal fun ProjectsTab(
         )
     }
 
-    if (syncDialog && root != null) {
+    if (syncDialog && openRoot != null) {
+        val pushTarget = openRoot!!
         AlertDialog(
             onDismissRequest = { if (!syncing) syncDialog = false },
             containerColor = Panel,
@@ -220,7 +222,7 @@ internal fun ProjectsTab(
                         try {
                             val token = SecureStore(context).get("github_token").orEmpty()
                             if (token.isBlank()) error("Connect GitHub first from the GitHub tab.")
-                            val result = GitHubClient(token).syncLocalProject(syncRepo.trim(), syncBranch.trim(), root, syncMessage)
+                            val result = GitHubClient(token).syncLocalProject(syncRepo.trim(), syncBranch.trim(), pushTarget, syncMessage)
                             onMessage(result)
                             syncDialog = false
                         } catch (e: Exception) { onMessage(e.message ?: "Could not push local changes.") }
