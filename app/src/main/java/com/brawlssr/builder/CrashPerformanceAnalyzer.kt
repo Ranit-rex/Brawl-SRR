@@ -1,6 +1,5 @@
 package com.brawlssr.builder
 
-import android.app.ActivityManager
 import android.content.Context
 import android.os.Debug
 import android.os.Process
@@ -47,6 +46,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.io.File
 
 private data class RuntimeFinding(val title: String, val detail: String, val severity: String)
 
@@ -190,13 +190,19 @@ internal fun CrashPerformanceScreen() {
                         status = "Capturing accessible device logcat…"
                         try {
                             val captured = withContext(Dispatchers.IO) {
-                                val process = ProcessBuilder("logcat", "-d", "-t", "4000").redirectErrorStream(true).start()
-                                val finished = process.waitFor(8, TimeUnit.SECONDS)
-                                if (!finished) {
-                                    process.destroyForcibly()
-                                    error("Logcat capture timed out.")
-                                }
-                                process.inputStream.bufferedReader().use { it.readText().takeLast(120000) }
+                                val outputFile = File(context.cacheDir, "runtime-logcat-capture.txt")
+                                try {
+                                    val process = ProcessBuilder("logcat", "-d", "-t", "4000")
+                                        .redirectErrorStream(true)
+                                        .redirectOutput(outputFile)
+                                        .start()
+                                    val finished = process.waitFor(8, TimeUnit.SECONDS)
+                                    if (!finished) {
+                                        process.destroyForcibly()
+                                        error("Logcat capture timed out.")
+                                    }
+                                    outputFile.readText().takeLast(120000)
+                                } finally { outputFile.delete() }
                             }
                             logText = captured
                             findings = RuntimeLogAnalyzer.analyze(captured, context.packageName)
