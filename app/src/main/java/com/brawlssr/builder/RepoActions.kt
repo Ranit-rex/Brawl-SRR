@@ -144,7 +144,7 @@ internal fun ActionsPane(client: GitHubClient, repo: String, branch: String, def
         error = null
         try {
             workflows = client.listWorkflows(repo)
-            runs = client.listRuns(repo, null, 20)
+            runs = client.listRuns(repo, null, 50)
         } catch (e: Exception) { error = e.message } finally { loading = false }
     }
 
@@ -153,7 +153,7 @@ internal fun ActionsPane(client: GitHubClient, repo: String, branch: String, def
         while (isActive) {
             delay(8_000)
             if (runs.any { it.active }) {
-                try { runs = client.listRuns(repo, null, 20) } catch (_: Exception) { }
+                try { runs = client.listRuns(repo, null, 50) } catch (_: Exception) { }
             }
         }
     }
