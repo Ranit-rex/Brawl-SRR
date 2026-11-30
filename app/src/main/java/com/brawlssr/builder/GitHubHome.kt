@@ -558,7 +558,7 @@ private fun AiAssistantPane(github: GitHubClient, repo: String, branch: String) 
                     error = null
                     chat.add(AiMessage("user", question))
                     val requestMessages = buildList {
-                        add(AiMessage("system", "You are Brawl SSR's Android development assistant. Help with Android, Kotlin, Java, Jetpack Compose, Gradle and Git. Repository: $repo; branch: $branch. Be precise, explain file paths, and provide complete usable code when asked. Never claim to have inspected files unless their contents were included. You cannot directly edit this repository. For file changes, output File: relative/path followed by a fenced block with the complete file contents. Warn about destructive changes and secrets."))
+                        add(AiMessage("system", "You are Brawl SSR's Android development assistant. Help with Android, Kotlin, Java, Jetpack Compose, Gradle and Git. Repository: $repo; branch: $branch. Be precise, explain file paths, and provide complete usable code when asked. Never claim to have inspected files unless their contents were included. You cannot directly edit this repository. For file changes, output one or more File: relative/path sections, each followed by a fenced block containing that file's complete contents. Include every changed file and no partial snippets. Warn about destructive changes and secrets."))
                         if (sourceContext.isNotBlank()) add(AiMessage("user", "Source/error context:\n${sourceContext.take(24000)}"))
                         addAll(chat.takeLast(12))
                     }
@@ -580,50 +580,88 @@ private fun AiAssistantPane(github: GitHubClient, repo: String, branch: String) 
 }
 
 
+private data class AiFileDraft(val path: String, val code: String)
+
 @Composable
 private fun AiCodeApplyCard(github: GitHubClient, repo: String, branch: String, answer: String) {
     val scope = rememberCoroutineScope()
-    val match = remember(answer) { Regex("(?s)(?:^|\\n)\\s*File:\\s*([^\\n]+)\\s*\\n\\s*\\x60{3}[^\\n]*\\n(.*?)\\x60{3}").find(answer) }
-    var filePath by remember(answer) { mutableStateOf(match?.groupValues?.get(1)?.trim().orEmpty()) }
-    var code by remember(answer) { mutableStateOf(match?.groupValues?.get(2)?.trimEnd().orEmpty()) }
+    val drafts = remember(answer) {
+        val pattern = Regex("(?s)(?:^|\\n)\\s*File:\\s*([^\\n]+)\\s*\\n\\s*\\x60{3}[^\\n]*\\n(.*?)\\x60{3}")
+        pattern.findAll(answer).mapNotNull { match ->
+            val path = match.groupValues[1].trim()
+            val code = match.groupValues[2].trimEnd()
+            if (path.isBlank() || code.isBlank()) null else AiFileDraft(path, code)
+        }.toList()
+    }
+    val files = remember(answer) { androidx.compose.runtime.mutableStateListOf<AiFileDraft>().apply { addAll(drafts) } }
     var busy by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
     var status by remember(answer) { mutableStateOf<String?>(null) }
-    if (code.isBlank()) return
+    if (files.isEmpty()) return
+    val pathsValid = files.all { file ->
+        file.path.isNotBlank() && !file.path.startsWith("/") &&
+            !file.path.contains("\\\\") && file.path.split("/").none { it.isBlank() || it == "." || it == ".." }
+    }
+    val noDuplicates = files.map { it.path }.distinct().size == files.size
+    val totalBytes = files.sumOf { it.code.toByteArray(Charsets.UTF_8).size }
     RowCard {
-        Text("AI CODE REVIEW", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-        Text("Review and edit the complete file. Nothing is written until you confirm.", color = Muted, fontSize = 11.sp)
-        GhField("Repository file path", filePath, { filePath = it; status = null })
-        OutlinedTextField(value = code, onValueChange = { code = it; status = null },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 420.dp),
-            textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 11.sp),
-            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Accent, unfocusedBorderColor = Line))
-        Text("Commit target: " + repo + " · " + branch, color = Muted, fontSize = 10.sp)
+        Text("AI MULTI-FILE REVIEW", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Text("${files.size} file(s) detected. Review every path and complete file before applying. All accepted changes are committed together in one Git commit.", color = Muted, fontSize = 11.sp)
+        files.forEachIndexed { index, file ->
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("FILE ${index + 1} OF ${files.size}", color = Accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                GhField("Repository file path", file.path, { value ->
+                    files[index] = files[index].copy(path = value)
+                    status = null
+                })
+                OutlinedTextField(
+                    value = file.code,
+                    onValueChange = { value -> files[index] = files[index].copy(code = value); status = null },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 150.dp, max = 360.dp),
+                    textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 11.sp),
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Accent, unfocusedBorderColor = Line)
+                )
+            }
+        }
+        Text("Target: $repo · $branch", color = Muted, fontSize = 10.sp)
+        if (!pathsValid) Text("Fix invalid paths: absolute paths, empty segments, '.' and '..' are not allowed.", color = Danger, fontSize = 10.sp)
+        if (!noDuplicates) Text("Each file path must be unique.", color = Danger, fontSize = 10.sp)
+        if (totalBytes > 500_000) Text("Combined source is too large (maximum 500 KB).", color = Danger, fontSize = 10.sp)
         status?.let { Text(it, color = if (it.startsWith("Applied")) Accent else Danger, fontSize = 11.sp) }
-        Button(enabled = !busy && filePath.isNotBlank() && code.isNotBlank() && !filePath.startsWith("/") && !filePath.split("/").any { it == ".." },
-            onClick = { confirm = true }, modifier = Modifier.fillMaxWidth(),
+        Button(
+            enabled = !busy && pathsValid && noDuplicates && files.all { it.code.isNotBlank() } && totalBytes <= 500_000,
+            onClick = { confirm = true },
+            modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink)
-        ) { Text("Review & Apply to GitHub", fontWeight = FontWeight.Bold) }
+        ) { Text("Review & Apply ${files.size} file(s)", fontWeight = FontWeight.Bold) }
     }
     if (confirm) AlertDialog(
         onDismissRequest = { if (!busy) confirm = false },
-        title = { Text("Create Git commit?") },
-        text = { Text("This will create or replace " + filePath.trim() + " on " + branch + " in " + repo + ". Review the complete file first.") },
+        title = { Text("Commit all file changes?") },
+        text = { Text("This creates or updates ${files.size} file(s) on $branch in $repo in one Git commit. The branch will only be advanced after all file contents and the commit are prepared.") },
         confirmButton = {
             TextButton(enabled = !busy, onClick = {
                 confirm = false
                 busy = true
+                val snapshot = files.map { it.path.trim() to it.code }
                 scope.launch {
                     try {
-                        val existing = try { github.readFile(repo, filePath.trim(), branch) }
-                        catch (e: Exception) { if (e.message.orEmpty().contains("404")) null else throw e }
-                        if (existing != null && existing.text == null) error("File is binary or too large to replace safely.")
-                        github.commitFile(repo, filePath.trim(), branch, "Apply Brawl AI code: " + filePath.trim().substringAfterLast('/'), code, existing?.sha)
-                        status = "Applied successfully. Commit created on " + branch + "."
-                    } catch (e: Exception) { status = e.message ?: "Could not apply file." }
-                    finally { busy = false }
+                        for ((path, _) in snapshot) {
+                            val existing = try { github.readFile(repo, path, branch) }
+                            catch (e: Exception) {
+                                if (e.message.orEmpty().contains("Not found (404)")) null else throw e
+                            }
+                            if (existing != null && existing.text == null) error("$path is binary or too large to replace safely.")
+                        }
+                        val sha = github.commitFiles(repo, branch, "Apply Brawl AI multi-file changes", snapshot)
+                        status = "Applied successfully. One commit created: " + sha.take(7)
+                    } catch (e: Exception) {
+                        status = e.message ?: "Could not apply files."
+                    } finally {
+                        busy = false
+                    }
                 }
-            }) { Text("Apply commit") }
+            }) { Text("Apply all files") }
         },
         dismissButton = { TextButton(onClick = { confirm = false }, enabled = !busy) { Text("Cancel") } }
     )
