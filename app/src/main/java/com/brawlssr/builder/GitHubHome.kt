@@ -518,6 +518,64 @@ private fun GitManagerPane(
 }
 
 @Composable
+private fun BranchCompareCard(client: GitHubClient, repo: String, branches: List<String>, busy: Boolean) {
+    val scope = rememberCoroutineScope()
+    var base by remember(repo, branches) { mutableStateOf(branches.firstOrNull().orEmpty()) }
+    var head by remember(repo, branches) { mutableStateOf(branches.getOrNull(1).orEmpty()) }
+    var loading by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<GhBranchCompare?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    RowCard {
+        Text("COMPARE BRANCHES", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+        Text("Preview commits and changed files between two branches. This is read-only; it does not merge or modify either branch.", color = Muted, fontSize = 11.sp)
+        Text("BASE (target)", color = Muted, fontSize = 10.sp)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            branches.filter { it != head }.forEach { name ->
+                OutlinedButton(onClick = { base = name; result = null }, enabled = !loading && !busy) {
+                    Text(name, color = if (base == name) Accent else Color.White, fontSize = 10.sp)
+                }
+            }
+        }
+        Text("HEAD (source)", color = Muted, fontSize = 10.sp)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            branches.filter { it != base }.forEach { name ->
+                OutlinedButton(onClick = { head = name; result = null }, enabled = !loading && !busy) {
+                    Text(name, color = if (head == name) Accent else Color.White, fontSize = 10.sp)
+                }
+            }
+        }
+        Button(
+            enabled = !loading && !busy && base.isNotBlank() && head.isNotBlank() && base != head,
+            onClick = {
+                scope.launch {
+                    loading = true
+                    error = null
+                    result = null
+                    try { result = client.compareBranches(repo, base, head) }
+                    catch (e: Exception) { error = e.message ?: "Could not compare branches." }
+                    finally { loading = false }
+                }
+            },
+            colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink)
+        ) { Text(if (loading) "Comparing…" else "Compare branches") }
+        error?.let { Text(it, color = Danger, fontSize = 11.sp) }
+        result?.let { comparison ->
+            Text("${comparison.status.uppercase()} · ${comparison.aheadBy} ahead · ${comparison.behindBy} behind", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Text("${comparison.totalCommits} commits · ${comparison.files.size} changed files", color = Muted, fontSize = 11.sp)
+            comparison.files.forEach { file ->
+                Column(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(file.path, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text("${file.status} · +${file.additions} / -${file.deletions}", color = if (file.deletions > 0) Warn else Accent, fontSize = 10.sp)
+                    if (file.patch.isNotBlank()) Text(file.patch.take(900), color = Muted, fontSize = 9.sp, lineHeight = 13.sp, maxLines = 12)
+                }
+            }
+            if (comparison.files.isEmpty()) Text("No changed files returned for this comparison.", color = Muted, fontSize = 11.sp)
+        }
+    }
+}
+
+@Composable
 private fun CommitsPane(client: GitHubClient, repo: String, branch: String) {
     var commits by remember { mutableStateOf<List<GitHubCommit>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
