@@ -411,7 +411,7 @@ jobs:
         true
     }
 
-    suspend fun listRuns(fullName: String, branch: String?, limit: Int = 20): List<GhRun> = withContext(Dispatchers.IO) {
+    suspend fun listRuns(fullName: String, branch: String?, limit: Int = 50): List<GhRun> = withContext(Dispatchers.IO) {
         val branchPart = if (branch.isNullOrBlank()) "" else "&branch=${enc(branch)}"
         val array = JSONObject(get(api("/repos/$fullName/actions/runs?per_page=$limit$branchPart"))).optJSONArray("workflow_runs") ?: JSONArray()
         List(array.length()) { parseRun(array.getJSONObject(it)) }
