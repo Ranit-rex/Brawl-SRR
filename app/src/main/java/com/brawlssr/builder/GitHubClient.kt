@@ -171,6 +171,48 @@ class GitHubClient(private val token: String) {
             )
         }
 
+    /** Pushes added/modified text files from a local workspace to a remote branch in one commit. */
+    suspend fun syncLocalProject(fullName: String, branch: String, root: File, message: String): String = withContext(Dispatchers.IO) {
+        require(root.isDirectory) { "Choose a valid local project folder." }
+        val headSha = latestSha(fullName, branch)
+        val tree = JSONObject(get(api("/repos/$fullName/git/trees/$headSha?recursive=1"))).optJSONArray("tree") ?: JSONArray()
+        val remote = mutableMapOf<String, String>()
+        for (i in 0 until tree.length()) {
+            val item = tree.getJSONObject(i)
+            if (item.optString("type") == "blob") remote[item.optString("path")] = item.optString("sha")
+        }
+        val ignored = setOf(".git", ".gradle", "build", ".idea", ".kotlin")
+        val pending = ArrayDeque<File>()
+        pending.add(root)
+        val changes = mutableListOf<Pair<String, String>>()
+        var skipped = 0
+        while (pending.isNotEmpty()) {
+            val dir = pending.removeFirst()
+            val children = dir.listFiles() ?: continue
+            for (file in children) {
+                if (file.isDirectory) {
+                    if (file.name !in ignored) pending.add(file)
+                    continue
+                }
+                val relative = file.relativeTo(root).invariantSeparatorsPath
+                if (relative.isBlank() || relative.startsWith(".git/") || file.length() > 1_000_000L) { skipped++; continue }
+                val bytes = file.readBytes()
+                if (bytes.any { it == 0.toByte() }) { skipped++; continue }
+                val content = bytes.toString(Charsets.UTF_8)
+                if (!content.toByteArray(Charsets.UTF_8).contentEquals(bytes)) { skipped++; continue }
+                val header = "blob ${bytes.size}\u0000".toByteArray(Charsets.UTF_8)
+                val digest = java.security.MessageDigest.getInstance("SHA-1")
+                digest.update(header)
+                val localSha = digest.digest(bytes).joinToString("") { "%02x".format(it) }
+                if (remote[relative] != localSha) changes += relative to content
+            }
+        }
+        if (changes.isEmpty()) return@withContext "No added or modified text files to push. Skipped $skipped binary/large files."
+        require(changes.size <= 100) { "Found ${changes.size} changed files. Limit a sync to 100 files at a time." }
+        val sha = commitFiles(fullName, branch, message.ifBlank { "Sync local project from Brawl SSR" }, changes)
+        "Pushed ${changes.size} file(s) to $fullName ($branch) · ${sha.take(7)}. Skipped $skipped binary/large files. Deleted files are not pushed."
+    }
+
     suspend fun latestSha(fullName: String, branch: String): String = withContext(Dispatchers.IO) {
         val array = JSONArray(get(api("/repos/$fullName/commits?sha=${enc(branch)}&per_page=1")))
         if (array.length() == 0) error("No commits found on $fullName@$branch.")
