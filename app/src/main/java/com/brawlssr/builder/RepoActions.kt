@@ -91,6 +91,7 @@ internal fun ActionsPane(client: GitHubClient, repo: String, branch: String, def
     val scope = rememberCoroutineScope()
     var workflows by remember { mutableStateOf<List<GhWorkflow>>(emptyList()) }
     var runs by remember { mutableStateOf<List<GhRun>>(emptyList()) }
+    var runFilter by remember { mutableStateOf("All") }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var openRun by remember { mutableStateOf<Long?>(null) }
@@ -311,10 +312,35 @@ internal fun ActionsPane(client: GitHubClient, repo: String, branch: String, def
         }
 
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Text("RECENT RUNS", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp, modifier = Modifier.weight(1f))
+            Text("BUILD HISTORY · LAST 50", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp, modifier = Modifier.weight(1f))
             TextButton(onClick = { reload++ }) { Text("Refresh", color = Muted, fontSize = 11.sp) }
         }
-        runs.forEach { run ->
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("All", "Running", "Failed", "Success").forEach { filter ->
+                val selected = runFilter == filter
+                OutlinedButton(
+                    onClick = { runFilter = filter },
+                    shape = RoundedCornerShape(18.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (selected) Accent.copy(alpha = 0.16f) else Color.Transparent,
+                        contentColor = if (selected) Accent else Muted
+                    )
+                ) { Text(filter, fontSize = 10.sp, maxLines = 1) }
+            }
+        }
+        val visibleRuns = runs.filter { run ->
+            when (runFilter) {
+                "Running" -> run.active
+                "Failed" -> run.conclusion == "failure" || run.conclusion == "timed_out" || run.conclusion == "startup_failure"
+                "Success" -> run.conclusion == "success"
+                else -> true
+            }
+        }
+        if (visibleRuns.isEmpty()) {
+            Text(if (runs.isEmpty()) "No build runs found." else "No runs match '$runFilter'.", color = Muted, fontSize = 11.sp)
+        }
+        visibleRuns.forEach { run ->
             val color = statusColor(run.status, run.conclusion)
             RowCard {
                 Column(Modifier.fillMaxWidth().clickable { openRun = if (openRun == run.id) null else run.id }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
