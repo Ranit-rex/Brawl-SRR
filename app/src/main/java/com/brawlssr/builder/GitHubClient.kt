@@ -131,6 +131,15 @@ class GitHubClient(private val token: String) {
         result.optJSONObject("object")?.optString("sha").orEmpty().ifBlank { sourceSha }
     }
 
+    /** Deletes a non-default branch ref. Callers must confirm the destructive action first. */
+    suspend fun deleteBranch(fullName: String, branchName: String) = withContext(Dispatchers.IO) {
+        require(branchName.isNotBlank() && !branchName.startsWith("/") && !branchName.contains("..") && !branchName.contains("//")) {
+            "Invalid branch name."
+        }
+        call("DELETE", api("/repos/$fullName/git/refs/heads/${encPath(branchName)}"))
+        Unit
+    }
+
     /** Merges [headBranch] into [baseBranch]. GitHub rejects conflicts without changing either branch. */
     suspend fun mergeBranch(fullName: String, baseBranch: String, headBranch: String, message: String): String =
         withContext(Dispatchers.IO) {
