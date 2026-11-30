@@ -42,7 +42,9 @@ data class GhIssue(
     val head: String = "", val base: String = ""
 )
 data class GhComment(val author: String, val body: String, val createdAt: String)
-data class GhArtifact(val id: Long, val name: String, val sizeBytes: Long, val expired: Boolean)\ndata class GhChangedFile(val path: String, val status: String, val additions: Int, val deletions: Int, val patch: String)\ndata class GhBranchCompare(val status: String, val aheadBy: Int, val behindBy: Int, val totalCommits: Int, val files: List<GhChangedFile>)
+data class GhArtifact(val id: Long, val name: String, val sizeBytes: Long, val expired: Boolean)
+data class GhChangedFile(val path: String, val status: String, val additions: Int, val deletions: Int, val patch: String)
+data class GhBranchCompare(val status: String, val aheadBy: Int, val behindBy: Int, val totalCommits: Int, val files: List<GhChangedFile>)
 
 /** GitHub REST client behind the in-app GitHub browser (repos, files, commits, Actions). */
 class GitHubClient(private val token: String) {
