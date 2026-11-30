@@ -267,11 +267,11 @@ private fun DeviceScreen() {
             }
 
             Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(14.dp)).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf("Build", "Projects", "History", "Tools", "Terminal").forEach { tab ->
+                listOf("Build", "Projects", "History", "Health", "Tools", "Terminal").forEach { tab ->
                     val selected = selectedTab == tab
                     Surface(Modifier.weight(1f).clickable { selectedTab = tab }, color = if (selected) Accent else Color.Transparent, shape = RoundedCornerShape(11.dp)) {
                         Row(Modifier.padding(vertical = 11.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                            Icon(when (tab) { "Build" -> Icons.Default.Build; "Projects" -> Icons.Default.FolderOpen; "History" -> Icons.Default.History; "Terminal" -> Icons.Default.Terminal; else -> Icons.Default.Settings }, null, tint = if (selected) Ink else Muted, modifier = Modifier.size(16.dp))
+                            Icon(when (tab) { "Build" -> Icons.Default.Build; "Projects" -> Icons.Default.FolderOpen; "History" -> Icons.Default.History; "Terminal" -> Icons.Default.Terminal; "Health" -> Icons.Default.Analytics; else -> Icons.Default.Settings }, null, tint = if (selected) Ink else Muted, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(7.dp))
                             Text(tab, color = if (selected) Ink else Muted, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                             if (tab == "History" && history.isNotEmpty()) Text(" ${history.size}", color = if (selected) Ink else Accent, fontSize = 10.sp)
@@ -558,6 +558,8 @@ private fun DeviceScreen() {
                 )
             } else if (selectedTab == "Terminal") {
                 TerminalTab(workspaceProject = workspaceProject)
+            } else if (selectedTab == "Health") {
+                CrashPerformanceScreen()
             } else if (selectedTab == "Tools") {
                 ToolsTab(
                     profiles = signingProfiles,
