@@ -54,7 +54,7 @@ private object RuntimeLogAnalyzer {
     fun analyze(log: String, packageName: String): List<RuntimeFinding> {
         val findings = mutableListOf<RuntimeFinding>()
         val lower = log.lowercase(Locale.ROOT)
-        if (Regex("FATAL EXCEPTION|Fatal signal \\d+").containsMatchIn(log, RegexOption.IGNORE_CASE)) {
+        if (Regex("FATAL EXCEPTION|Fatal signal \\d+", RegexOption.IGNORE_CASE).containsMatchIn(log)) {
             val line = log.lineSequence().firstOrNull { it.contains("FATAL EXCEPTION", true) || it.contains("Fatal signal", true) }.orEmpty()
             val process = log.lineSequence().firstOrNull { it.contains("Process:", true) }.orEmpty()
             findings += RuntimeFinding("App crash detected", listOf(line, process).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "A fatal runtime error appears in the captured log." }, "Critical")
