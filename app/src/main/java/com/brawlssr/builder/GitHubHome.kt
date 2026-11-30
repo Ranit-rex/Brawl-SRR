@@ -381,7 +381,7 @@ private fun RepoScreen(
             "Files" -> FilesPane(client, repo.fullName, session.branch, onMessage)
             "AI" -> AiAssistantPane(client, repo.fullName, session.branch)
             "Actions" -> ActionsPane(client, repo.fullName, session.branch, repo.defaultBranch, onInstall, onMessage)
-            "Git" -> GitManagerPane(client, repo.fullName, session.branch, session.branches, onBranchChanged = { newBranch -> session.branch = newBranch; onMessage("Switched to $newBranch") }, onMessage = onMessage, onBranchesChanged = { session.branches = it })
+            "Git" -> GitManagerPane(client, repo.fullName, session.branch, repo.defaultBranch, session.branches, onBranchChanged = { newBranch -> session.branch = newBranch; onMessage("Switched to $newBranch") }, onMessage = onMessage, onBranchesChanged = { session.branches = it })
             "Issues" -> IssuesPane(client, repo.fullName, repo.defaultBranch, session.branch, pulls = false, onMessage = onMessage)
             "PRs" -> IssuesPane(client, repo.fullName, repo.defaultBranch, session.branch, pulls = true, onMessage = onMessage)
             else -> CommitsPane(client, repo.fullName, session.branch)
@@ -395,6 +395,7 @@ private fun GitManagerPane(
     client: GitHubClient,
     repo: String,
     currentBranch: String,
+    defaultBranch: String,
     knownBranches: List<String>,
     onBranchChanged: (String) -> Unit,
     onMessage: (String) -> Unit,
@@ -408,6 +409,7 @@ private fun GitManagerPane(
     var mergeMessage by remember { mutableStateOf("Merge") }
     var busy by remember { mutableStateOf(false) }
     var confirmMerge by remember { mutableStateOf(false) }
+    var confirmDeleteBranch by remember { mutableStateOf<String?>(null) }
 
     fun refreshBranches() {
         scope.launch {
@@ -452,13 +454,18 @@ private fun GitManagerPane(
                 TextButton(onClick = { refreshBranches() }, enabled = !busy) { Text("Refresh", color = Accent) }
             }
             branches.forEach { name ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(name, color = if (name == currentBranch) Accent else Color.White, fontSize = 11.sp)
-                    TextButton(onClick = { onBranchChanged(name) }, enabled = name != currentBranch) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, color = if (name == currentBranch) Accent else Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { onBranchChanged(name) }, enabled = !busy && name != currentBranch) {
                         Text(if (name == currentBranch) "Current" else "Switch", color = if (name == currentBranch) Muted else Accent, fontSize = 10.sp)
                     }
+                    TextButton(
+                        onClick = { confirmDeleteBranch = name },
+                        enabled = !busy && name != currentBranch && name != defaultBranch
+                    ) { Text("Delete", color = if (name == currentBranch || name == defaultBranch) Muted else Danger, fontSize = 10.sp) }
                 }
             }
+            Text("Default branch '$defaultBranch' and current branch '$currentBranch' are protected from deletion.", color = Muted, fontSize = 10.sp)
         }
         BranchCompareCard(client, repo, branches, busy)
         RowCard {
@@ -487,6 +494,31 @@ private fun GitManagerPane(
                 colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink)
             ) { Text("Review merge") }
         }
+    }
+
+    confirmDeleteBranch?.let { branchToDelete ->
+        AlertDialog(
+            onDismissRequest = { if (!busy) confirmDeleteBranch = null },
+            title = { Text("Delete branch?") },
+            text = { Text("Permanently delete '$branchToDelete' from $repo? This removes the remote branch reference. The default and currently selected branches cannot be deleted here.") },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = {
+                    confirmDeleteBranch = null
+                    scope.launch {
+                        busy = true
+                        try {
+                            client.deleteBranch(repo, branchToDelete)
+                            branches = client.listBranches(repo)
+                            onBranchesChanged(branches)
+                            onMessage("Deleted branch $branchToDelete")
+                        } catch (e: Exception) {
+                            onMessage(e.message ?: "Could not delete branch.")
+                        } finally { busy = false }
+                    }
+                }) { Text("Delete branch", color = Danger) }
+            },
+            dismissButton = { TextButton(enabled = !busy, onClick = { confirmDeleteBranch = null }) { Text("Cancel") } }
+        )
     }
 
     if (confirmMerge) {
