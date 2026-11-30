@@ -364,78 +364,6 @@ jobs:
             if (!e.message.orEmpty().contains("Not found (404)")) throw e
         }
         val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
-        val ghDollar = '$'
         val workflow = """
 # Managed by Brawl SSR. Runs an Android Emulator install/launch smoke test.
 name: Brawl SSR Device Test
@@ -475,7 +403,7 @@ jobs:
       - name: Build and launch on Android Emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: @@DOLLAR@@{{ inputs.api_level }}
+          api-level: $ghDollar{{ inputs.api_level }}
           target: google_apis
           arch: x86_64
           profile: pixel_2
@@ -495,7 +423,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: brawl-ssr-emulator-@@DOLLAR@@{{ github.run_number }}
+          name: brawl-ssr-emulator-$ghDollar{{ github.run_number }}
           path: |
             emulator-activity.txt
             emulator-logcat.txt
@@ -503,7 +431,7 @@ jobs:
             app/build/outputs/apk/debug/*.apk
           if-no-files-found: warn
           retention-days: 7
-        """.trimIndent().replace("@@DOLLAR@@", "$")
+        """.trimIndent().replace("$ghDollar", "$")
         commitFile(fullName, path, branch, "Add Brawl SSR cloud Android emulator smoke test", workflow, null)
         true
     }
