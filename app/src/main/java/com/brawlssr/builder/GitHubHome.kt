@@ -460,6 +460,7 @@ private fun GitManagerPane(
                 }
             }
         }
+        BranchCompareCard(client, repo, branches, busy)
         RowCard {
             Text("MERGE BRANCH", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
             Text("Merge source branch into target branch. GitHub rejects conflicting merges without applying them.", color = Muted, fontSize = 11.sp)
