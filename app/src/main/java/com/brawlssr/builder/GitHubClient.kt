@@ -431,7 +431,7 @@ jobs:
             app/build/outputs/apk/debug/*.apk
           if-no-files-found: warn
           retention-days: 7
-        """.trimIndent().replace("$ghDollar", "$")
+        """.trimIndent()
         commitFile(fullName, path, branch, "Add Brawl SSR cloud Android emulator smoke test", workflow, null)
         true
     }
