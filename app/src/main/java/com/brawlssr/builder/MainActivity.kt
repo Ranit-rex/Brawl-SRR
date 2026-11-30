@@ -280,7 +280,9 @@ private fun DeviceScreen() {
                 }
             }
 
-            if (selectedTab == "APKs") {\n                ApkLibraryScreen(onMessage = { message = it })\n            } else if (selectedTab == "Build") {
+            if (selectedTab == "APKs") {
+                ApkLibraryScreen(onMessage = { message = it })
+            } else if (selectedTab == "Build") {
                 Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Text("Build on your phone.", color = Color.White, fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.SemiBold)
                     Text("Gradle compilation runs locally on this Android device. To use GitHub Actions instead, open the GitHub tab and run a workflow.", color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
