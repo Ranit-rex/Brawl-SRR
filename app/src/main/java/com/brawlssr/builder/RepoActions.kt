@@ -100,6 +100,7 @@ internal fun ActionsPane(client: GitHubClient, repo: String, branch: String, def
     var latestBusy by remember { mutableStateOf<Long?>(null) }
     var cloudInstalling by remember { mutableStateOf(false) }
     var autoBuildBusy by remember { mutableStateOf(false) }
+    var deviceTestBusy by remember { mutableStateOf(false) }
     var previewQueue by remember { mutableStateOf<List<File>>(emptyList()) }
     val context = LocalContext.current
 
@@ -160,6 +161,7 @@ internal fun ActionsPane(client: GitHubClient, repo: String, branch: String, def
 
     val cloudWorkflow = workflows.firstOrNull { it.path.endsWith("brawl-ssr-cloud-build.yml") }
     val autoBuildWorkflow = workflows.firstOrNull { it.path.endsWith("brawl-ssr-auto-build.yml") }
+    val deviceTestWorkflow = workflows.firstOrNull { it.path.endsWith("brawl-ssr-device-test.yml") }
     val exactCommitSelected = branch.matches(Regex("[0-9a-fA-F]{40}"))
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -210,6 +212,61 @@ internal fun ActionsPane(client: GitHubClient, repo: String, branch: String, def
                             shape = RoundedCornerShape(9.dp),
                             modifier = Modifier.weight(1f)
                         ) { Text(if (dispatching == cloudWorkflow.id) "Starting…" else label, color = Accent, fontSize = 10.sp, maxLines = 1) }
+                    }
+                }
+            }
+        }
+
+        RowCard {
+            Text("CLOUD DEVICE TESTING", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+            Text(
+                "Run this Android app on a real Android Emulator hosted by GitHub Actions. The smoke test builds, installs and launches the app, then saves a screenshot and device logs as downloadable evidence. This is an emulator install/launch test, not a full manual UI or physical-device test.",
+                color = Muted, fontSize = 11.sp, lineHeight = 16.sp
+            )
+            if (deviceTestWorkflow == null) {
+                OutlinedButton(
+                    enabled = !deviceTestBusy && !loading,
+                    onClick = {
+                        scope.launch {
+                            deviceTestBusy = true
+                            try {
+                                val created = client.installDeviceTestWorkflow(repo, defaultBranch)
+                                onMessage(if (created) "Cloud Device Test workflow installed on $defaultBranch." else "Cloud Device Test workflow already exists.")
+                                delay(1_000)
+                                reload++
+                            } catch (e: Exception) {
+                                onMessage(e.message ?: "Could not install Device Test workflow.")
+                            } finally { deviceTestBusy = false }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp)
+                ) { Text(if (deviceTestBusy) "Setting up…" else "＋ Set up Cloud Emulator Testing", color = Accent, fontWeight = FontWeight.SemiBold) }
+            } else {
+                Text("Emulator workflow ready · API 35 / 33 / 30", color = Accent, fontSize = 10.sp)
+                if (exactCommitSelected) {
+                    Text("Select a branch before starting an emulator test.", color = Warn, fontSize = 11.sp)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("35", "33", "30").forEach { apiLevel ->
+                        OutlinedButton(
+                            enabled = !deviceTestBusy && !exactCommitSelected && deviceTestWorkflow.state == "active",
+                            onClick = {
+                                scope.launch {
+                                    deviceTestBusy = true
+                                    try {
+                                        client.dispatchWorkflow(repo, deviceTestWorkflow.id, branch, mapOf("api_level" to apiLevel))
+                                        onMessage("Android Emulator smoke test started · API $apiLevel · $branch")
+                                        delay(2_000)
+                                        reload++
+                                    } catch (e: Exception) {
+                                        onMessage(e.message ?: "Could not start emulator test.")
+                                    } finally { deviceTestBusy = false }
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(9.dp)
+                        ) { Text(if (deviceTestBusy) "Starting…" else "Android $apiLevel", color = Accent, fontSize = 10.sp) }
                     }
                 }
             }
