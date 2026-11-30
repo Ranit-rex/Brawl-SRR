@@ -42,7 +42,7 @@ data class GhIssue(
     val head: String = "", val base: String = ""
 )
 data class GhComment(val author: String, val body: String, val createdAt: String)
-data class GhArtifact(val id: Long, val name: String, val sizeBytes: Long, val expired: Boolean)
+data class GhArtifact(val id: Long, val name: String, val sizeBytes: Long, val expired: Boolean)\ndata class GhChangedFile(val path: String, val status: String, val additions: Int, val deletions: Int, val patch: String)\ndata class GhBranchCompare(val status: String, val aheadBy: Int, val behindBy: Int, val totalCommits: Int, val files: List<GhChangedFile>)
 
 /** GitHub REST client behind the in-app GitHub browser (repos, files, commits, Actions). */
 class GitHubClient(private val token: String) {
@@ -138,6 +138,26 @@ class GitHubClient(private val token: String) {
             val result = JSONObject(call("POST", api("/repos/$fullName/merges"),
                 JSONObject().put("base", baseBranch).put("head", headBranch).put("commit_message", message)))
             result.optString("sha").ifBlank { error("GitHub did not return the merge commit SHA.") }
+        }
+
+    /** Compares two branches without changing either branch. */
+    suspend fun compareBranches(fullName: String, baseBranch: String, headBranch: String): GhBranchCompare =
+        withContext(Dispatchers.IO) {
+            require(baseBranch.isNotBlank() && headBranch.isNotBlank() && baseBranch != headBranch) {
+                "Choose two different branches to compare."
+            }
+            val result = JSONObject(get(api("/repos/$fullName/compare/${enc(baseBranch)}...${enc(headBranch)}")))
+            val files = result.optJSONArray("files") ?: JSONArray()
+            GhBranchCompare(
+                status = result.optString("status"),
+                aheadBy = result.optInt("ahead_by"),
+                behindBy = result.optInt("behind_by"),
+                totalCommits = result.optInt("total_commits"),
+                files = List(files.length()) { index ->
+                    val file = files.getJSONObject(index)
+                    GhChangedFile(file.optString("filename"), file.optString("status"), file.optInt("additions"), file.optInt("deletions"), file.optString("patch"))
+                }
+            )
         }
 
     suspend fun latestSha(fullName: String, branch: String): String = withContext(Dispatchers.IO) {
