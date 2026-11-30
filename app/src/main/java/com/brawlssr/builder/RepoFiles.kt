@@ -192,8 +192,13 @@ internal fun FilesPane(client: GitHubClient, repo: String, branch: String, onMes
             confirmButton = {
                 if (state.binaryNote == null) {
                     TextButton(enabled = !saving, onClick = {
-                        val target = (if (isNew) state.pathInput else state.path).trim().trimStart('/')
-                        if (target.isBlank() || target.endsWith("/")) { onMessage("Enter a file name."); return@TextButton }
+                        val target = (if (isNew) state.pathInput else state.path).trim()
+                        if (target.isBlank() || target.endsWith("/") || target.startsWith("/") ||
+                            target.split("/").any { it.isBlank() || it == "." || it == ".." } ||
+                            target.contains("\\\\")) {
+                            onMessage("Enter a safe relative file path. '..', '.', empty segments and absolute paths are not allowed.")
+                            return@TextButton
+                        }
                         scope.launch {
                             saving = true
                             try {
