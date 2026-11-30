@@ -53,6 +53,8 @@ internal fun ProjectsTab(
     var syncBranch by remember { mutableStateOf("main") }
     var syncMessage by remember { mutableStateOf("Sync local changes via Brawl SSR") }
     var syncing by remember { mutableStateOf(false) }
+    var pullDialog by remember { mutableStateOf(false) }
+    var pulling by remember { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
     var iconBackground by remember { mutableStateOf(IconBackground.AUTO) }
     val imagePicker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
@@ -127,6 +129,7 @@ internal fun ProjectsTab(
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(onClick = { openRoot = null; dir = null }, shape = RoundedCornerShape(10.dp)) { Text("Close", color = Color.White, fontSize = 11.sp) }
                 OutlinedButton(onClick = { syncDialog = true }, shape = RoundedCornerShape(10.dp)) { Text("Push changes", color = Accent, fontSize = 11.sp) }
+                OutlinedButton(onClick = { pullDialog = true }, shape = RoundedCornerShape(10.dp)) { Text("Pull new files", color = Accent, fontSize = 11.sp) }
                 OutlinedButton(
                     onClick = {
                         val manifest = safeFind(root, "AndroidManifest.xml") { it.path.contains("src/main") } ?: safeFind(root, "AndroidManifest.xml") { true }
@@ -163,6 +166,39 @@ internal fun ProjectsTab(
         }
     }
 
+
+
+    if (pullDialog && root != null) {
+        AlertDialog(
+            onDismissRequest = { if (!pulling) pullDialog = false },
+            containerColor = Panel,
+            title = { Text("Pull new files from GitHub", color = Color.White) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Only files missing locally are downloaded. Existing local files are never overwritten; differing files are reported as conflicts and preserved.", color = Muted, fontSize = 11.sp)
+                    OutlinedTextField(value = syncRepo, onValueChange = { syncRepo = it }, label = { Text("Repository (owner/name)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = syncBranch, onValueChange = { syncBranch = it }, label = { Text("Source branch") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !pulling && syncRepo.contains("/") && syncBranch.isNotBlank(), onClick = {
+                    scope.launch {
+                        pulling = true
+                        try {
+                            val token = SecureStore(context).get("github_token").orEmpty()
+                            if (token.isBlank()) error("Connect GitHub first from the GitHub tab.")
+                            val result = GitHubClient(token).pullMissingFiles(syncRepo.trim(), syncBranch.trim(), root)
+                            refresh()
+                            onMessage(result)
+                            pullDialog = false
+                        } catch (e: Exception) { onMessage(e.message ?: "Could not pull files.") }
+                        finally { pulling = false }
+                    }
+                }) { Text(if (pulling) "Pulling…" else "Pull new files", color = Accent) }
+            },
+            dismissButton = { TextButton(enabled = !pulling, onClick = { pullDialog = false }) { Text("Cancel", color = Muted) } }
+        )
+    }
 
     if (syncDialog && root != null) {
         AlertDialog(
