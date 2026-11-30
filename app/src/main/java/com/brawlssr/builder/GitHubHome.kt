@@ -468,6 +468,7 @@ private fun GitManagerPane(
             Text("Default branch '$defaultBranch' and current branch '$currentBranch' are protected from deletion.", color = Muted, fontSize = 10.sp)
         }
         BranchCompareCard(client, repo, branches, busy)
+        BranchSyncCard(client, repo, currentBranch, defaultBranch, busy, onBranchChanged, onMessage)
         RowCard {
             Text("MERGE BRANCH", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
             Text("Merge source branch into target branch. GitHub rejects conflicting merges without applying them.", color = Muted, fontSize = 11.sp)
@@ -545,6 +546,103 @@ private fun GitManagerPane(
                 }) { Text("Merge") }
             },
             dismissButton = { TextButton(onClick = { confirmMerge = false }) { Text("Cancel") } }
+        )
+    }
+}
+
+
+@Composable
+private fun BranchSyncCard(
+    client: GitHubClient,
+    repo: String,
+    currentBranch: String,
+    defaultBranch: String,
+    busy: Boolean,
+    onBranchChanged: (String) -> Unit,
+    onMessage: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var loading by remember(repo, currentBranch) { mutableStateOf(false) }
+    var comparison by remember(repo, currentBranch) { mutableStateOf<GhBranchCompare?>(null) }
+    var error by remember(repo, currentBranch) { mutableStateOf<String?>(null) }
+    var confirmUpdate by remember { mutableStateOf(false) }
+
+    fun checkSync() {
+        scope.launch {
+            loading = true
+            error = null
+            comparison = null
+            try {
+                comparison = client.compareBranches(repo, currentBranch, defaultBranch)
+            } catch (e: Exception) {
+                error = e.message ?: "Could not check branch sync."
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    LaunchedEffect(repo, currentBranch, defaultBranch) {
+        if (currentBranch.isNotBlank() && defaultBranch.isNotBlank() && currentBranch != defaultBranch) checkSync()
+        else comparison = null
+    }
+
+    RowCard {
+        Text("SYNC WITH DEFAULT BRANCH", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+        Text("Check whether '$currentBranch' is behind '$defaultBranch'. Updating merges the default branch into your current branch; it does not overwrite local files.", color = Muted, fontSize = 11.sp)
+        if (currentBranch == defaultBranch) {
+            Text("You are already on the default branch.", color = Color.White, fontSize = 12.sp)
+        } else {
+            error?.let { Text(it, color = Danger, fontSize = 11.sp) }
+            comparison?.let { status ->
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Behind: ${status.behindBy}", color = if (status.behindBy > 0) Warn else Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Ahead: ${status.aheadBy}", color = Color.White, fontSize = 12.sp)
+                    Text("Commits: ${status.totalCommits}", color = Muted, fontSize = 12.sp)
+                }
+                Text(
+                    when {
+                        status.behindBy > 0 -> "An update is available from '$defaultBranch'."
+                        status.aheadBy > 0 -> "Your branch has commits not present on '$defaultBranch'."
+                        else -> "Branches are up to date."
+                    },
+                    color = Muted, fontSize = 11.sp
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { checkSync() }, enabled = !loading && !busy && currentBranch != defaultBranch) {
+                Text(if (loading) "Checking…" else "Check sync", color = Accent)
+            }
+            Button(
+                onClick = { confirmUpdate = true },
+                enabled = !loading && !busy && (comparison?.behindBy ?: 0) > 0,
+                colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Ink)
+            ) { Text("Update current branch") }
+        }
+    }
+
+    if (confirmUpdate) {
+        AlertDialog(
+            onDismissRequest = { if (!busy) confirmUpdate = false },
+            title = { Text("Update current branch?") },
+            text = { Text("Merge '$defaultBranch' into '$currentBranch'? GitHub will reject the update if there are merge conflicts. No local working copy is changed.") },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = {
+                    confirmUpdate = false
+                    scope.launch {
+                        try {
+                            val sha = client.mergeBranch(repo, currentBranch, defaultBranch, "Merge $defaultBranch into $currentBranch")
+                            onMessage("Branch updated · ${sha.take(7)}")
+                            checkSync()
+                        } catch (e: Exception) {
+                            val detail = e.message.orEmpty()
+                            onMessage(if (detail.contains("409")) "Update blocked by merge conflicts. Resolve them on GitHub, then retry." else detail.ifBlank { "Branch update failed." })
+                        }
+                    }
+                }) { Text("Update branch") }
+            },
+            dismissButton = { TextButton(onClick = { confirmUpdate = false }) { Text("Cancel") } }
         )
     }
 }
