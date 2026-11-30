@@ -222,7 +222,16 @@ class GitHubClient(private val token: String) {
     /** Commits multiple text files together using Git Database APIs and advances the branch once. */
     suspend fun commitFiles(fullName: String, branch: String, message: String, files: List<Pair<String, String>>) = withContext(Dispatchers.IO) {
         require(files.isNotEmpty()) { "No files to commit." }
+        require(branch.isNotBlank() && !branch.startsWith("/") && !branch.contains("..") && !branch.contains("//")) {
+            "Invalid target branch."
+        }
         require(files.map { it.first }.distinct().size == files.size) { "Duplicate file paths are not allowed." }
+        files.forEach { (path, _) ->
+            require(path.isNotBlank() && !path.startsWith("/") && !path.contains(92.toChar()) &&
+                path.split("/").all { it.isNotBlank() && it != "." && it != ".." }) {
+                "Unsafe repository file path: $path"
+            }
+        }
         val refPath = "/repos/$fullName/git/ref/heads/${encPath(branch)}"
         val ref = JSONObject(get(api(refPath)))
         val parentSha = ref.getJSONObject("object").optString("sha")
@@ -243,6 +252,13 @@ class GitHubClient(private val token: String) {
             JSONObject().put("message", message).put("tree", treeSha).put("parents", JSONArray().put(parentSha))))
         val commitSha = commit.optString("sha")
         if (commitSha.isBlank()) error("GitHub did not create the commit.")
+        // Optimistic concurrency guard: do not overwrite a branch that moved while blobs/tree
+        // were being prepared. The non-forced ref update below is an additional fast-forward guard.
+        val latestRef = JSONObject(get(api(refPath)))
+        val latestHead = latestRef.optJSONObject("object")?.optString("sha").orEmpty()
+        if (latestHead != parentSha) {
+            error("Branch '$branch' changed during this operation. No commit was applied; reload the files and retry.")
+        }
         call("PATCH", api(refPath), JSONObject().put("sha", commitSha).put("force", false))
         commitSha
     }
